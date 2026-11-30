@@ -127,6 +127,10 @@ async def test_dry_run_selects_channels_without_writes(api):
     spec = await anyio.to_thread.run_sync(api.channel_spec, "314159")
     plans = cli.select_channels(spec, frozenset({"ZZZ"}))
     assert [p.name for p in plans] == ["pass-314159", "pass-314159-zzz"]
+    assert [p.topic for p in plans] == [
+        "Discussion channel for proposal 314159 - PI: Unknown Unknown - Title: Test Proposal",
+        "ZZZ Beamline notifications for proposal 314159 - PI: Unknown Unknown - Title: Test Proposal",
+    ]
     assert plans[1].member_ids == ("U_MANAGER", "U_BOT")
     assert plans[0].emails == ("member@example.org",)
     assert await anyio.to_thread.run_sync(
@@ -152,6 +156,19 @@ async def test_apply_registers_created_channels(api):
     assert [c["channel_id"] for c in spec] == [
         "C_pass-314159",
         "C_pass-314159-zzz",
+    ]
+    topics = [
+        args for method, args in slack.calls if method == "conversations_setTopic"
+    ]
+    assert topics == [
+        {
+            "channel": "C_pass-314159",
+            "topic": "Discussion channel for proposal 314159 - PI: Unknown Unknown - Title: Test Proposal",
+        },
+        {
+            "channel": "C_pass-314159-zzz",
+            "topic": "ZZZ Beamline notifications for proposal 314159 - PI: Unknown Unknown - Title: Test Proposal",
+        },
     ]
     invites = [args for method, args in slack.calls if method == "conversations_invite"]
     assert len(invites) == 2

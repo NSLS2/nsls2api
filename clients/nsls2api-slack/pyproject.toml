@@ -9,6 +9,7 @@ description = "Create and maintain private proposal Slack channels using nsls2ap
 readme = "README.md"
 requires-python = ">=3.12"
 license = "BSD-3-Clause"
+license-files = ["LICENSE"]
 dependencies = ["httpx==0.28.1", "slack-sdk==3.45.0"]
 
 [project.optional-dependencies]
