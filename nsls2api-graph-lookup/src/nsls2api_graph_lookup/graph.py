@@ -9,6 +9,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -96,20 +97,32 @@ def is_under(dn: list[str], ou: list[str]) -> bool:
     return any(dn[i : i + len(ou)] == ou for i in range(len(dn) - len(ou) + 1))
 
 
-def select_account(
-    users: list[dict[str, Any]], preferred_ou: str
-) -> dict[str, Any] | None:
-    """Pick the account to return from the matches, or None if there is none.
+@dataclass(frozen=True)
+class Choice:
+    """How one query's matches were resolved, for the answer and for the metrics."""
+
+    account: dict[str, Any] | None
+    # none (Graph returned no account), cloud_only (accounts, none with an on-premises
+    # username), single (one usable account), preferred_ou (several usable accounts, one
+    # under the preferred OU) or ambiguous (several, and they cannot be told apart).
+    how: str
+    matched: int  # accounts Graph returned
+    usable: int  # of those, the accounts that have an on-premises username
+
+
+def choose_account(users: list[dict[str, Any]], preferred_ou: str) -> Choice:
+    """Pick the account to return from the matches.
 
     Only accounts with an on-premises username count (a cloud-only account has none).
     One such account is the answer. With several, take the one under the preferred OU.
-    Several accounts that cannot be told apart are a failure, not a guess.
+    Several accounts that cannot be told apart are not guessed at: ``ambiguous``.
     """
     candidates = [u for u in users if _text(u.get("onPremisesSamAccountName"))]
+    matched, usable = len(users), len(candidates)
     if not candidates:
-        return None
-    if len(candidates) == 1:
-        return candidates[0]
+        return Choice(None, "cloud_only" if users else "none", matched, usable)
+    if usable == 1:
+        return Choice(candidates[0], "single", matched, usable)
     wanted = split_dn(preferred_ou)
     under_ou = [
         u
@@ -117,8 +130,18 @@ def select_account(
         if is_under(split_dn(_text(u.get("onPremisesDistinguishedName"))), wanted)
     ]
     if len(under_ou) == 1:
-        return under_ou[0]
-    raise LookupFailed("ambiguous")
+        return Choice(under_ou[0], "preferred_ou", matched, usable)
+    return Choice(None, "ambiguous", matched, usable)
+
+
+def select_account(
+    users: list[dict[str, Any]], preferred_ou: str
+) -> dict[str, Any] | None:
+    """The account to return, None if there is none, or LookupFailed if it is ambiguous."""
+    choice = choose_account(users, preferred_ou)
+    if choice.how == "ambiguous":
+        raise LookupFailed("ambiguous")
+    return choice.account
 
 
 def to_user(obj: dict[str, Any]) -> User:
@@ -174,17 +197,17 @@ class GraphClient:
 
     async def by_life_number(self, life_number: str) -> User | None:
         users = await self._users(f"employeeId eq '{odata_string(life_number)}'")
-        return self._pick(users)
+        return self._pick(users, "life_number")
 
     async def by_username(self, username: str) -> User | None:
         users = await self._users(
             f"onPremisesSamAccountName eq '{odata_string(username)}'"
         )
-        return self._pick(users)
+        return self._pick(users, "username")
 
     async def by_email(self, email: str) -> User | None:
         quoted = odata_string(email)
-        user = self._pick(await self._users(f"mail eq '{quoted}'"))
+        user = self._pick(await self._users(f"mail eq '{quoted}'"), "email")
         if user is not None:
             return user
         # A BNL-local address is kept in extensionAttribute13, and only when `mail`
@@ -192,11 +215,16 @@ class GraphClient:
         users = await self._users(
             f"onPremisesExtensionAttributes/extensionAttribute13 eq '{quoted}'"
         )
-        return self._pick([u for u in users if not _text(u.get("mail"))])
+        return self._pick([u for u in users if not _text(u.get("mail"))], "email")
 
-    def _pick(self, users: list[dict[str, Any]]) -> User | None:
-        chosen = select_account(users, self._preferred_ou)
-        return to_user(chosen) if chosen is not None else None
+    def _pick(self, users: list[dict[str, Any]], kind: str) -> User | None:
+        choice = choose_account(users, self._preferred_ou)
+        # Counted per Graph query, so an e-mail lookup that falls back to the second query
+        # counts twice.
+        self._metrics.selection(kind, choice.matched, choice.usable, choice.how)
+        if choice.how == "ambiguous":
+            raise LookupFailed("ambiguous")
+        return to_user(choice.account) if choice.account is not None else None
 
     def _wait_for(self, response: httpx2.Response, attempt: int) -> float:
         if response.status_code == 429:

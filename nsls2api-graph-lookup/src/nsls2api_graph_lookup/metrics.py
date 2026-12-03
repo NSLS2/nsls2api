@@ -50,6 +50,10 @@ _CUMULATIVE = {
 }
 
 
+def bucket(count: int) -> str:
+    return str(count) if count < 3 else "3+"
+
+
 def make_resource() -> Resource:
     """The service name and instance, which the OpenTelemetry environment variables override.
 
@@ -91,6 +95,13 @@ class Metrics:
             "graph_lookup_failures",
             description="Failed lookups, by reason.",
         )
+        self._selections = meter.create_counter(
+            "graph_lookup_selections",
+            description=(
+                "Graph queries, by how many accounts matched, how many of those had an "
+                "on-premises username (usable) and how one was chosen (choice)."
+            ),
+        )
 
     def lookup(self, kind: str, result: str) -> None:
         self._lookups.add(1, {"kind": kind, "result": result})
@@ -100,6 +111,18 @@ class Metrics:
 
     def failure(self, reason: str) -> None:
         self._failures.add(1, {"reason": reason})
+
+    def selection(self, kind: str, matched: int, usable: int, choice: str) -> None:
+        """One Graph query's matches. The counts are bucketed (0, 1, 2, 3+) to bound the labels."""
+        self._selections.add(
+            1,
+            {
+                "kind": kind,
+                "matched": bucket(matched),
+                "usable": bucket(usable),
+                "choice": choice,
+            },
+        )
 
     def render(self) -> bytes:
         return generate_latest(self.registry)

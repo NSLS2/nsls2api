@@ -82,14 +82,21 @@ dependencies when the service starts.
 
 ## Metrics
 
-Three counters, defined once with OpenTelemetry and exposed two ways:
+Four counters, defined once with OpenTelemetry and exposed two ways:
 
 | Name | Labels |
 | --- | --- |
 | `graph_lookup_lookups_total` | `kind` (`life_number`, `username`, `email`), `result` (`found`, `not_found`, `failed`) |
 | `graph_lookup_graph_requests_total` | `outcome` (`ok`, `unauthorized`, `throttled`, `error`, `unreachable`) |
 | `graph_lookup_failures_total` | `reason` |
+| `graph_lookup_selections_total` | `kind`, `matched` and `usable` (`0`, `1`, `2`, `3+`), `choice` (`none`, `cloud_only`, `single`, `preferred_ou`, `ambiguous`) |
 
+- `graph_lookup_selections_total` counts each Graph query by how many accounts matched
+  (`matched`), how many of those had an on-premises username (`usable`) and how one was chosen
+  (`choice`): `none` (no account), `cloud_only` (accounts, none with a username), `single`,
+  `preferred_ou` (several, one under the preferred OU) or `ambiguous` (several that cannot be
+  told apart). It shows how often an identifier has more than one account and how the service
+  resolved it. An e-mail lookup that falls back to the second query is counted twice.
 - `GET /metrics` serves them in the Prometheus text format.
 - When `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` is set they are also pushed over OTLP/HTTP, with
   the standard OpenTelemetry settings: `OTEL_EXPORTER_OTLP_METRICS_HEADERS`,

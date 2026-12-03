@@ -4,6 +4,7 @@ import pytest
 from nsls2api_graph_lookup.graph import (
     MAX_PAGES,
     LookupFailed,
+    choose_account,
     is_under,
     odata_string,
     select_account,
@@ -371,3 +372,106 @@ async def test_the_refresh_does_not_give_back_the_transient_retries(make_graph):
         await client.by_life_number("12345")
     assert caught.value.reason == "graph_error"
     assert len(fake.requests) == 2
+
+
+def cloud(**extra):
+    return account(sam=None, dn="", **extra)
+
+
+@pytest.mark.parametrize(
+    ("users", "how", "matched", "usable"),
+    [
+        ([], "none", 0, 0),
+        ([cloud()], "cloud_only", 1, 0),
+        ([cloud(), cloud()], "cloud_only", 2, 0),
+        ([account()], "single", 1, 1),
+        ([account(), cloud()], "single", 2, 1),
+        (
+            [account(sam="a"), account(sam="b", dn="CN=x,OU=Service,DC=bnl,DC=gov")],
+            "preferred_ou",
+            2,
+            2,
+        ),
+        (
+            [
+                account(sam="a", dn="CN=x,OU=Service,DC=bnl,DC=gov"),
+                account(sam="b", dn="CN=y,OU=Other,DC=bnl,DC=gov"),
+            ],
+            "ambiguous",
+            2,
+            2,
+        ),
+    ],
+)
+def test_choose_account_says_how_the_matches_were_resolved(users, how, matched, usable):
+    choice = choose_account(users, "OU=CAM - Users")
+    assert (choice.how, choice.matched, choice.usable) == (how, matched, usable)
+    assert (choice.account is None) == (how in {"none", "cloud_only", "ambiguous"})
+
+
+def selections(client) -> list[str]:
+    return [
+        line
+        for line in client._metrics.render().decode().splitlines()
+        if line.startswith("graph_lookup_selections_total")
+    ]
+
+
+def counted(kind: str, matched: str, usable: str, choice: str) -> str:
+    # the label order is the one prometheus_client prints: alphabetical
+    return (
+        f'graph_lookup_selections_total{{choice="{choice}",kind="{kind}",'
+        f'matched="{matched}",usable="{usable}"}} 1.0'
+    )
+
+
+async def test_each_query_counts_how_many_accounts_matched_and_how_one_was_chosen(
+    make_graph,
+):
+    client, _, _ = make_graph(
+        users(account()),
+        users(cloud(), account()),
+        users(account(sam="a"), account(sam="b", dn="CN=x,OU=Service,DC=bnl,DC=gov")),
+        users(),
+    )
+    await client.by_life_number("1")
+    await client.by_life_number("2")
+    await client.by_username("3")
+    await client.by_life_number("4")
+    assert sorted(selections(client)) == sorted(
+        [
+            counted("life_number", "1", "1", "single"),
+            counted("life_number", "2", "1", "single"),
+            counted("username", "2", "2", "preferred_ou"),
+            counted("life_number", "0", "0", "none"),
+        ]
+    )
+
+
+async def test_an_ambiguous_lookup_is_counted_before_it_fails(make_graph):
+    client, _, _ = make_graph(users(account(sam="a"), account(sam="b")))
+    with pytest.raises(LookupFailed):
+        await client.by_life_number("12345")
+    assert any('choice="ambiguous"' in line for line in selections(client))
+
+
+async def test_five_matches_are_one_bucket(make_graph):
+    client, _, _ = make_graph(users(*[cloud() for _ in range(5)]))
+    assert await client.by_life_number("12345") is None
+    assert any(
+        'matched="3+"' in line and 'usable="0"' in line for line in selections(client)
+    )
+
+
+async def test_an_email_lookup_that_falls_back_counts_both_queries(make_graph):
+    client, _, _ = make_graph(users(), users(account(mail=None)))
+    assert (await client.by_email("a@b.example")).username == "jdoe"
+    assert sorted(selections(client)) == sorted(
+        [counted("email", "0", "0", "none"), counted("email", "1", "1", "single")]
+    )
+
+
+async def test_the_counters_hold_no_identifier(make_graph):
+    client, _, _ = make_graph(users(account()))
+    await client.by_username("someone-private")
+    assert "someone-private" not in client._metrics.render().decode()
