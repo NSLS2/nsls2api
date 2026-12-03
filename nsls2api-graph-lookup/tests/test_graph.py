@@ -1,4 +1,4 @@
-import httpx
+import httpx2
 import pytest
 
 from nsls2api_graph_lookup.graph import LookupFailed, odata_string, select_account
@@ -103,7 +103,7 @@ async def test_a_quote_in_the_value_is_escaped(make_graph):
 
 async def test_throttling_waits_for_retry_after_then_succeeds(make_graph, sleeps):
     client, fake, _ = make_graph(
-        httpx.Response(429, headers={"Retry-After": "3"}), users(account())
+        httpx2.Response(429, headers={"Retry-After": "3"}), users(account())
     )
     assert (await client.by_life_number("12345")).username == "jdoe"
     assert sleeps == [3.0]
@@ -112,7 +112,7 @@ async def test_throttling_waits_for_retry_after_then_succeeds(make_graph, sleeps
 
 async def test_retry_after_is_capped(make_graph, sleeps):
     client, _, _ = make_graph(
-        httpx.Response(429, headers={"Retry-After": "9999"}),
+        httpx2.Response(429, headers={"Retry-After": "9999"}),
         users(account()),
         max_retry_wait=30,
     )
@@ -121,7 +121,7 @@ async def test_retry_after_is_capped(make_graph, sleeps):
 
 
 async def test_throttling_that_does_not_stop_is_a_failure(make_graph, sleeps):
-    client, fake, _ = make_graph(httpx.Response(429), max_retries=2)
+    client, fake, _ = make_graph(httpx2.Response(429), max_retries=2)
     with pytest.raises(LookupFailed) as caught:
         await client.by_life_number("12345")
     assert caught.value.reason == "graph_throttled"
@@ -130,7 +130,7 @@ async def test_throttling_that_does_not_stop_is_a_failure(make_graph, sleeps):
 
 
 async def test_server_errors_are_retried_then_fail(make_graph, sleeps):
-    client, fake, _ = make_graph(httpx.Response(503), max_retries=1)
+    client, fake, _ = make_graph(httpx2.Response(503), max_retries=1)
     with pytest.raises(LookupFailed) as caught:
         await client.by_life_number("12345")
     assert caught.value.reason == "graph_error"
@@ -139,7 +139,7 @@ async def test_server_errors_are_retried_then_fail(make_graph, sleeps):
 
 
 async def test_other_client_errors_are_not_retried(make_graph):
-    client, fake, _ = make_graph(httpx.Response(403))
+    client, fake, _ = make_graph(httpx2.Response(403))
     with pytest.raises(LookupFailed) as caught:
         await client.by_life_number("12345")
     assert caught.value.reason == "graph_error"
@@ -147,7 +147,7 @@ async def test_other_client_errors_are_not_retried(make_graph):
 
 
 async def test_a_timeout_is_retried_then_fails(make_graph):
-    client, fake, _ = make_graph(httpx.ConnectTimeout("slow"), max_retries=1)
+    client, fake, _ = make_graph(httpx2.ConnectTimeout("slow"), max_retries=1)
     with pytest.raises(LookupFailed) as caught:
         await client.by_life_number("12345")
     assert caught.value.reason == "graph_unreachable"
@@ -155,13 +155,13 @@ async def test_a_timeout_is_retried_then_fails(make_graph):
 
 
 async def test_a_rejected_token_is_replaced_once(make_graph):
-    client, _, tokens = make_graph(httpx.Response(401), users(account()))
+    client, _, tokens = make_graph(httpx2.Response(401), users(account()))
     assert (await client.by_life_number("12345")).username == "jdoe"
     assert tokens.calls == [False, True]
 
 
 async def test_a_token_that_stays_rejected_is_a_failure(make_graph):
-    client, _, tokens = make_graph(httpx.Response(401), max_retries=3)
+    client, _, tokens = make_graph(httpx2.Response(401), max_retries=3)
     with pytest.raises(LookupFailed):
         await client.by_life_number("12345")
     assert tokens.calls == [False, True]
@@ -180,11 +180,11 @@ async def test_no_token_means_no_request_and_a_failure(make_graph):
 @pytest.mark.parametrize(
     "response",
     [
-        httpx.Response(200, text="not json"),
-        httpx.Response(200, json=["a"]),
-        httpx.Response(200, json={"value": "x"}),
-        httpx.Response(200, json={"value": ["x"]}),
-        httpx.Response(200, json={}),
+        httpx2.Response(200, text="not json"),
+        httpx2.Response(200, json=["a"]),
+        httpx2.Response(200, json={"value": "x"}),
+        httpx2.Response(200, json={"value": ["x"]}),
+        httpx2.Response(200, json={}),
     ],
 )
 async def test_an_unexpected_body_is_a_failure(make_graph, response):

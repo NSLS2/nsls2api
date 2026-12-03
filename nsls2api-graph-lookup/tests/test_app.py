@@ -1,4 +1,4 @@
-import httpx
+import httpx2
 import pytest
 
 from nsls2api_graph_lookup.__main__ import listen_options
@@ -13,8 +13,8 @@ def client_for(make_graph):
     def make(*responses, **kwargs):
         graph, fake, _ = make_graph(*responses, **kwargs)
         app = create_app(graph=graph)
-        http = httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://lookup"
+        http = httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=app), base_url="http://lookup"
         )
         return http, fake
 
@@ -45,7 +45,7 @@ async def test_not_found_is_404(client_for):
 
 
 async def test_a_failure_is_503_and_never_404(client_for):
-    http, _ = client_for(httpx.Response(500), max_retries=0)
+    http, _ = client_for(httpx2.Response(500), max_retries=0)
     response = await http.get("/v1/users/by-life-number/12345")
     assert response.status_code == 503
     assert response.json() == {"error": "lookup_failed", "reason": "graph_error"}
@@ -108,7 +108,7 @@ async def test_metrics_count_results_without_identifiers(client_for):
 
 async def test_logs_hold_no_identifier(client_for, caplog):
     configure_logging("DEBUG")
-    http, _ = client_for(httpx.Response(500), max_retries=0)
+    http, _ = client_for(httpx2.Response(500), max_retries=0)
     with caplog.at_level("DEBUG"):
         await http.get("/v1/users/by-life-number/998877")
     assert "998877" not in caplog.text
@@ -145,3 +145,21 @@ def test_ignores_a_socket_meant_for_another_process():
 def test_listens_on_a_unix_socket_when_asked():
     options = listen_options(settings(listen_socket="/run/x/lookup.sock"), {}, 42)
     assert options == {"uds": "/run/x/lookup.sock"}
+
+
+async def test_a_ca_bundle_is_used_through_an_ssl_context(
+    key_and_certificate, tmp_path
+):
+    from cryptography.hazmat.primitives import serialization
+
+    from nsls2api_graph_lookup.app import build_graph_client
+    from nsls2api_graph_lookup.metrics import Metrics
+
+    key_file, certificate_file, certificate = key_and_certificate
+    bundle = tmp_path / "ca.pem"
+    bundle.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+    options = settings(
+        key_file=key_file, certificate_file=certificate_file, ca_bundle=bundle
+    )
+    graph = build_graph_client(options, Metrics())
+    await graph.aclose()

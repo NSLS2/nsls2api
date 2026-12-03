@@ -2,7 +2,7 @@ import base64
 import datetime
 from pathlib import Path
 
-import httpx
+import httpx2
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -73,9 +73,9 @@ class FakeGraph:
 
     def __init__(self, *responses) -> None:
         self.responses = list(responses)
-        self.requests: list[httpx.Request] = []
+        self.requests: list[httpx2.Request] = []
 
-    def __call__(self, request: httpx.Request) -> httpx.Response:
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
         self.requests.append(request)
         response = (
             self.responses.pop(0) if len(self.responses) > 1 else self.responses[0]
@@ -85,8 +85,8 @@ class FakeGraph:
         return response
 
 
-def users(*items: dict) -> httpx.Response:
-    return httpx.Response(200, json={"value": list(items)})
+def users(*items: dict) -> httpx2.Response:
+    return httpx2.Response(200, json={"value": list(items)})
 
 
 def account(
@@ -123,7 +123,7 @@ def make_graph(sleeps):
             sleeps.append(seconds)
 
         client = GraphClient(
-            httpx.AsyncClient(transport=httpx.MockTransport(fake)),
+            httpx2.AsyncClient(transport=httpx2.MockTransport(fake)),
             tokens,
             metrics=Metrics(),
             sleep=sleep,

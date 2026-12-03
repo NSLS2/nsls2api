@@ -2,7 +2,7 @@
 
 A lookup has three outcomes, and they must stay apart: a User (found), None (Graph
 answered and no account matches) and LookupFailed (no usable answer). Treating a fault
-as "not found" is what emptied proposal groups on 17-18 Nov 2026.
+as "not found" could incorrectly empty the proposal groups.
 """
 
 import asyncio
@@ -10,7 +10,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-import httpx
+import httpx2
 
 from nsls2api_graph_lookup.auth import TokenError, TokenProvider
 from nsls2api_graph_lookup.metrics import Metrics
@@ -89,7 +89,7 @@ def to_user(obj: dict[str, Any]) -> User:
 class GraphClient:
     def __init__(
         self,
-        http: httpx.AsyncClient,
+        http: httpx2.AsyncClient,
         tokens: TokenProvider,
         *,
         graph_url: str = "https://graph.microsoft.com/v1.0",
@@ -149,7 +149,7 @@ class GraphClient:
         chosen = select_account(users, self._preferred_ou)
         return to_user(chosen) if chosen is not None else None
 
-    def _wait_for(self, response: httpx.Response, attempt: int) -> float:
+    def _wait_for(self, response: httpx2.Response, attempt: int) -> float:
         if response.status_code == 429:
             try:
                 wait = float(response.headers.get("Retry-After", "1"))
@@ -198,7 +198,7 @@ class GraphClient:
                     },
                     timeout=self._timeout,
                 )
-            except httpx.HTTPError as exc:
+            except httpx2.HTTPError as exc:
                 self._record("unreachable")
                 log.warning("cannot reach Graph (%s)", type(exc).__name__)
                 if last:
@@ -236,7 +236,7 @@ class GraphClient:
         raise LookupFailed("graph_error")  # unreachable: the last attempt always raises
 
     @staticmethod
-    def _parse(response: httpx.Response) -> list[dict[str, Any]]:
+    def _parse(response: httpx2.Response) -> list[dict[str, Any]]:
         try:
             body = response.json()
         except ValueError as exc:

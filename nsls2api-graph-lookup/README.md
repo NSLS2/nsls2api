@@ -5,8 +5,7 @@ host's Entra app, looks up accounts, and returns a few fields of each to nsls2ap
 local socket. nsls2api holds no key and no Graph token, and cannot run arbitrary Graph
 queries: it can only ask the questions below.
 
-It replaces the calls nsls2api makes to the BNL People API for usernames. The plan is in
-`bnl-people-to-graph-plan-rev2.md` (Phase 3, "Graph lookup service"); Jira DSSIPROJ-489.
+It replaces the calls nsls2api makes to the BNL People API for usernames.
 
 ## The contract
 
@@ -24,7 +23,7 @@ It replaces the calls nsls2api makes to the BNL People API for usernames. The pl
 | 422 | The identifier is malformed. No request is made to Graph. |
 
 **A caller must treat 503 as "unknown" and keep what it has stored.** It must never read it
-as "not found": a fault that looked like "not found" emptied proposal groups on 17-18 Nov 2026.
+as "not found": a fault that looks like "not found" could incorrectly empty the proposal groups.
 
 Other routes: `GET /healthz` (the process is up), `GET /readyz` (a Graph token can be
 obtained), `GET /metrics` (Prometheus) and `GET /openapi.json`.
@@ -47,7 +46,7 @@ Environment variables, set by the systemd unit.
 | `GRAPH_LOOKUP_CLIENT_ID` | required | Client ID of the host's Entra app. |
 | `GRAPH_LOOKUP_KEY_FILE` | required | PEM private key of the app. May also hold the certificate. |
 | `GRAPH_LOOKUP_CERTIFICATE_FILE` | required | Public certificate: base64 DER (as in NSLS2/bicep) or PEM. Must match the key. |
-| `GRAPH_LOOKUP_CA_BUNDLE` | system | CA bundle for Entra and Graph. |
+| `GRAPH_LOOKUP_CA_BUNDLE` | system trust store | CA bundle for Entra and Graph, when the system trust store is not enough. |
 | `GRAPH_LOOKUP_PREFERRED_OU` | `OU=CAM - Users` | See above. |
 | `GRAPH_LOOKUP_REQUEST_TIMEOUT` | `10` | Seconds per request to Graph. |
 | `GRAPH_LOOKUP_MAX_RETRIES` | `2` | Retries on timeouts, 429 and 5xx, with `Retry-After` honoured (up to `GRAPH_LOOKUP_MAX_RETRY_WAIT`, 30 s). |
@@ -76,7 +75,7 @@ dependencies when the service starts.
 ## What it logs and keeps
 
 No identifier (life number, username, e-mail) and no account data is logged or kept: the
-uvicorn access log is off, and `httpx`, `httpcore`, `msal` and `urllib3` are held at
+uvicorn access log is off, and `httpx2`, `httpcore2`, `msal` and `urllib3` are held at
 WARNING because their request lines hold the URL. Logs and metrics carry only the kind of
 lookup, the result and a short reason. Nothing is cached between requests, apart from the
 Graph token that MSAL keeps in memory.

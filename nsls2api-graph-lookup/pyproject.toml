@@ -20,7 +20,7 @@ classifiers = [
 dependencies = [
     "cryptography",
     "fastapi",
-    "httpx",
+    "httpx2",
     "msal",
     "prometheus-client",
     "pydantic",

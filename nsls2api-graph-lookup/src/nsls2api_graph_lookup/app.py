@@ -6,11 +6,12 @@ there is no usable answer, 422 for a malformed identifier. A caller must treat 5
 """
 
 import logging
+import ssl
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from typing import Annotated
 
-import httpx
+import httpx2
 from fastapi import FastAPI, Path
 from fastapi.responses import JSONResponse, PlainTextResponse
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
@@ -45,9 +46,15 @@ def build_graph_client(settings: Settings, metrics: Metrics) -> GraphClient:
     """Fails at start-up, with a clear message, if the key or certificate is unusable."""
     credentials = load_credentials(settings.key_file, settings.certificate_file)
     tokens = MsalTokenProvider(settings, credentials)
-    http = httpx.AsyncClient(
-        verify=str(settings.ca_bundle) if settings.ca_bundle else True,
-        limits=httpx.Limits(max_connections=settings.max_concurrency),
+    # httpx2 uses the operating system's trust store unless it is given a context.
+    verify = (
+        ssl.create_default_context(cafile=str(settings.ca_bundle))
+        if settings.ca_bundle
+        else True
+    )
+    http = httpx2.AsyncClient(
+        verify=verify,
+        limits=httpx2.Limits(max_connections=settings.max_concurrency),
     )
     return GraphClient(
         http,
