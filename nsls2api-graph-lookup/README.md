@@ -1,0 +1,103 @@
+# nsls2api-graph-lookup
+
+A small service that runs on each NSLS-II API host. It signs in to Microsoft Graph as the
+host's Entra app, looks up accounts, and returns a few fields of each to nsls2api over a
+local socket. nsls2api holds no key and no Graph token, and cannot run arbitrary Graph
+queries: it can only ask the questions below.
+
+It replaces the calls nsls2api makes to the BNL People API for usernames. The plan is in
+`bnl-people-to-graph-plan-rev2.md` (Phase 3, "Graph lookup service"); Jira DSSIPROJ-489.
+
+## The contract
+
+| Request | Looks up by |
+| --- | --- |
+| `GET /v1/users/by-life-number/{life_number}` | `employeeId` |
+| `GET /v1/users/by-username/{username}` | `onPremisesSamAccountName` |
+| `GET /v1/users/by-email/{email}` | `mail`, then `extensionAttribute13` when `mail` is empty |
+
+| Status | Meaning |
+| --- | --- |
+| 200 | Found. The body has `username` and, when Graph has them, `life_number`, `email`, `display_name`, `first_name`, `last_name` and `account_enabled`. |
+| 404 | Graph answered, and no account matches. Only this status means "not found". |
+| 503 | No usable answer: no token, Graph unreachable, throttled, an error, an unexpected body, or several accounts that cannot be told apart. The body is `{"error": "lookup_failed", "reason": "..."}`. |
+| 422 | The identifier is malformed. No request is made to Graph. |
+
+**A caller must treat 503 as "unknown" and keep what it has stored.** It must never read it
+as "not found": a fault that looked like "not found" emptied proposal groups on 17-18 Nov 2026.
+
+Other routes: `GET /healthz` (the process is up), `GET /readyz` (a Graph token can be
+obtained), `GET /metrics` (Prometheus) and `GET /openapi.json`.
+
+### Several accounts for one identifier
+
+Graph can return more than one account for a life number: the AD account and, for
+example, a cloud-only account. Only accounts with an on-premises username count. If one is
+left, it is the answer. If several are left, the one whose
+`onPremisesDistinguishedName` is under `OU=CAM - Users` (`GRAPH_LOOKUP_PREFERRED_OU`) is
+chosen. If that does not leave exactly one, the lookup fails with reason `ambiguous`.
+
+## Configuration
+
+Environment variables, set by the systemd unit.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `GRAPH_LOOKUP_TENANT_ID` | required | Entra tenant. |
+| `GRAPH_LOOKUP_CLIENT_ID` | required | Client ID of the host's Entra app. |
+| `GRAPH_LOOKUP_KEY_FILE` | required | PEM private key of the app. May also hold the certificate. |
+| `GRAPH_LOOKUP_CERTIFICATE_FILE` | required | Public certificate: base64 DER (as in NSLS2/bicep) or PEM. Must match the key. |
+| `GRAPH_LOOKUP_CA_BUNDLE` | system | CA bundle for Entra and Graph. |
+| `GRAPH_LOOKUP_PREFERRED_OU` | `OU=CAM - Users` | See above. |
+| `GRAPH_LOOKUP_REQUEST_TIMEOUT` | `10` | Seconds per request to Graph. |
+| `GRAPH_LOOKUP_MAX_RETRIES` | `2` | Retries on timeouts, 429 and 5xx, with `Retry-After` honoured (up to `GRAPH_LOOKUP_MAX_RETRY_WAIT`, 30 s). |
+| `GRAPH_LOOKUP_MAX_CONCURRENCY` | `8` | Simultaneous requests to Graph. |
+| `GRAPH_LOOKUP_LISTEN_SOCKET`, `_LISTEN_HOST`, `_LISTEN_PORT` | none, `127.0.0.1`, `8081` | Where to listen when systemd does not pass a socket (development). |
+| `GRAPH_LOOKUP_LOG_LEVEL` | `INFO` | |
+
+A missing or unusable key or certificate stops the service at start-up with a clear
+message. A fault in Entra or Graph does not: lookups answer 503 and `/readyz` says so.
+
+## Running
+
+The intended way is a systemd socket unit: systemd creates the socket with the right group
+and mode (`SocketMode=0660`) and passes it to the service (`LISTEN_FDS`). When uvicorn
+creates a unix socket itself it makes it mode 0666, so use `GRAPH_LOOKUP_LISTEN_SOCKET`
+only in a directory that only the intended users can enter.
+
+```bash
+uv sync --frozen
+uv run nsls2api-graph-lookup
+```
+
+Install with `uv sync --frozen` from the committed `uv.lock`, and never resolve
+dependencies when the service starts.
+
+## What it logs and keeps
+
+No identifier (life number, username, e-mail) and no account data is logged or kept: the
+uvicorn access log is off, and `httpx`, `httpcore`, `msal` and `urllib3` are held at
+WARNING because their request lines hold the URL. Logs and metrics carry only the kind of
+lookup, the result and a short reason. Nothing is cached between requests, apart from the
+Graph token that MSAL keeps in memory.
+
+## Development
+
+```bash
+uv sync --frozen
+uv run pytest
+uv run ruff check .
+uv run ruff format --check .
+```
+
+The tests use a mocked Graph and need no network or credentials.
+
+Lookups use Graph "advanced queries" (`$count` and `ConsistencyLevel: eventual`), which
+Graph needs for `onPremisesSamAccountName` and `extensionAttribute13`. A new account can
+take a short time to appear in them.
+
+## The certificate thumbprint
+
+MSAL is given the SHA-1 thumbprint of the certificate, which is how Entra identifies the
+certificate registered on the app. The thumbprint names the certificate; it protects
+nothing. The assertion is signed with the private key.

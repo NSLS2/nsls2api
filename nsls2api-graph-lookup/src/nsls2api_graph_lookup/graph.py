@@ -1,0 +1,247 @@
+"""Look up accounts in Microsoft Graph.
+
+A lookup has three outcomes, and they must stay apart: a User (found), None (Graph
+answered and no account matches) and LookupFailed (no usable answer). Treating a fault
+as "not found" is what emptied proposal groups on 17-18 Nov 2026.
+"""
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+import httpx
+
+from nsls2api_graph_lookup.auth import TokenError, TokenProvider
+from nsls2api_graph_lookup.metrics import Metrics
+from nsls2api_graph_lookup.models import User
+
+log = logging.getLogger(__name__)
+
+SELECT = (
+    "id,employeeId,onPremisesSamAccountName,onPremisesDistinguishedName,mail,"
+    "displayName,givenName,surname,accountEnabled,onPremisesExtensionAttributes"
+)
+MAX_BACKOFF = 5.0
+
+
+class LookupFailed(Exception):
+    """Graph gave no usable answer. `reason` is a short code, safe to return."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def odata_string(value: str) -> str:
+    """Escape a value for an OData single-quoted string."""
+    return value.replace("'", "''")
+
+
+def _text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _extension13(obj: dict[str, Any]) -> str:
+    ext = obj.get("onPremisesExtensionAttributes")
+    return _text(ext.get("extensionAttribute13")) if isinstance(ext, dict) else ""
+
+
+def select_account(
+    users: list[dict[str, Any]], preferred_ou: str
+) -> dict[str, Any] | None:
+    """Pick the account to return from the matches, or None if there is none.
+
+    Only accounts with an on-premises username count (a cloud-only account has none).
+    One such account is the answer. With several, take the one under the preferred OU.
+    Several accounts that cannot be told apart are a failure, not a guess.
+    """
+    candidates = [u for u in users if _text(u.get("onPremisesSamAccountName"))]
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return candidates[0]
+    marker = f",{preferred_ou.strip()},".casefold()
+    under_ou = [
+        u
+        for u in candidates
+        if marker in f",{_text(u.get('onPremisesDistinguishedName'))},".casefold()
+    ]
+    if len(under_ou) == 1:
+        return under_ou[0]
+    raise LookupFailed("ambiguous")
+
+
+def to_user(obj: dict[str, Any]) -> User:
+    return User(
+        username=_text(obj.get("onPremisesSamAccountName")),
+        life_number=_text(obj.get("employeeId")) or None,
+        email=_text(obj.get("mail")) or _extension13(obj) or None,
+        display_name=_text(obj.get("displayName")) or None,
+        first_name=_text(obj.get("givenName")) or None,
+        last_name=_text(obj.get("surname")) or None,
+        account_enabled=obj.get("accountEnabled")
+        if isinstance(obj.get("accountEnabled"), bool)
+        else None,
+    )
+
+
+class GraphClient:
+    def __init__(
+        self,
+        http: httpx.AsyncClient,
+        tokens: TokenProvider,
+        *,
+        graph_url: str = "https://graph.microsoft.com/v1.0",
+        preferred_ou: str = "OU=CAM - Users",
+        timeout: float = 10.0,
+        max_retries: int = 2,
+        max_retry_wait: float = 30.0,
+        max_concurrency: int = 8,
+        metrics: Metrics | None = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    ) -> None:
+        self._http = http
+        self._tokens = tokens
+        self._graph_url = graph_url.rstrip("/")
+        self._preferred_ou = preferred_ou
+        self._timeout = timeout
+        self._max_retries = max_retries
+        self._max_retry_wait = max_retry_wait
+        self._semaphore = asyncio.Semaphore(max_concurrency)
+        self._metrics = metrics or Metrics()
+        self._sleep = sleep
+
+    async def aclose(self) -> None:
+        await self._http.aclose()
+
+    async def ready(self) -> bool:
+        try:
+            await self._tokens.token()
+        except TokenError as exc:
+            log.warning("not ready: %s", exc)
+            return False
+        return True
+
+    async def by_life_number(self, life_number: str) -> User | None:
+        users = await self._users(f"employeeId eq '{odata_string(life_number)}'")
+        return self._pick(users)
+
+    async def by_username(self, username: str) -> User | None:
+        users = await self._users(
+            f"onPremisesSamAccountName eq '{odata_string(username)}'"
+        )
+        return self._pick(users)
+
+    async def by_email(self, email: str) -> User | None:
+        quoted = odata_string(email)
+        user = self._pick(await self._users(f"mail eq '{quoted}'"))
+        if user is not None:
+            return user
+        # A BNL-local address is kept in extensionAttribute13, and only when `mail`
+        # is empty. Graph cannot filter on "mail is null", so drop the others here.
+        users = await self._users(
+            f"onPremisesExtensionAttributes/extensionAttribute13 eq '{quoted}'"
+        )
+        return self._pick([u for u in users if not _text(u.get("mail"))])
+
+    def _pick(self, users: list[dict[str, Any]]) -> User | None:
+        chosen = select_account(users, self._preferred_ou)
+        return to_user(chosen) if chosen is not None else None
+
+    def _wait_for(self, response: httpx.Response, attempt: int) -> float:
+        if response.status_code == 429:
+            try:
+                wait = float(response.headers.get("Retry-After", "1"))
+            except ValueError:
+                wait = 1.0
+            return min(max(wait, 1.0), self._max_retry_wait)
+        return self.backoff(attempt)
+
+    @staticmethod
+    def backoff(attempt: int) -> float:
+        return min(0.5 * 2**attempt, MAX_BACKOFF)
+
+    async def _users(self, odata_filter: str) -> list[dict[str, Any]]:
+        # $count and ConsistencyLevel make these "advanced queries", which Graph needs
+        # for onPremisesSamAccountName and extensionAttribute13, and accepts for the rest.
+        params = {
+            "$filter": odata_filter,
+            "$select": SELECT,
+            "$top": "10",
+            "$count": "true",
+        }
+        async with self._semaphore:
+            return await self._get_users(params)
+
+    def _record(self, outcome: str) -> None:
+        self._metrics.graph_requests.labels(outcome).inc()
+
+    async def _get_users(self, params: dict[str, str]) -> list[dict[str, Any]]:
+        force_refresh = False
+        unauthorized_seen = False
+        for attempt in range(self._max_retries + 1):
+            last = attempt == self._max_retries
+            try:
+                token = await self._tokens.token(force_refresh=force_refresh)
+            except TokenError as exc:
+                log.warning("no Graph token: %s", exc)
+                raise LookupFailed("token") from exc
+            force_refresh = False
+            try:
+                response = await self._http.get(
+                    f"{self._graph_url}/users",
+                    params=params,
+                    headers={
+                        "Authorization": f"Bearer {token}",
+                        "ConsistencyLevel": "eventual",
+                    },
+                    timeout=self._timeout,
+                )
+            except httpx.HTTPError as exc:
+                self._record("unreachable")
+                log.warning("cannot reach Graph (%s)", type(exc).__name__)
+                if last:
+                    raise LookupFailed("graph_unreachable") from exc
+                await self._sleep(self.backoff(attempt))
+                continue
+
+            status = response.status_code
+            if status == 200:
+                self._record("ok")
+                return self._parse(response)
+            if status == 401 and not unauthorized_seen and not last:
+                # The cached token may have been revoked: sign in again, once.
+                self._record("unauthorized")
+                unauthorized_seen = True
+                force_refresh = True
+                continue
+            if status == 429 or status >= 500:
+                self._record("throttled" if status == 429 else "error")
+                log.warning("Graph answered HTTP %s", status)
+                if last:
+                    raise LookupFailed(
+                        "graph_throttled" if status == 429 else "graph_error"
+                    )
+                await self._sleep(self._wait_for(response, attempt))
+                continue
+            self._record("error")
+            hint = (
+                "; check that the app has User.Read.All admin consent"
+                if status == 403
+                else ""
+            )
+            log.warning("Graph answered HTTP %s%s", status, hint)
+            raise LookupFailed("graph_error")
+        raise LookupFailed("graph_error")  # unreachable: the last attempt always raises
+
+    @staticmethod
+    def _parse(response: httpx.Response) -> list[dict[str, Any]]:
+        try:
+            body = response.json()
+        except ValueError as exc:
+            raise LookupFailed("bad_response") from exc
+        value = body.get("value") if isinstance(body, dict) else None
+        if not isinstance(value, list) or not all(isinstance(u, dict) for u in value):
+            raise LookupFailed("bad_response")
+        return value
