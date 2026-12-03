@@ -20,7 +20,11 @@ from nsls2api.api.models.proposal_model import (
     UsernamesList,
 )
 from nsls2api.infrastructure.logging import logger
-from nsls2api.infrastructure.security import get_current_user, validate_admin_role
+from nsls2api.infrastructure.security import (
+    get_current_user,
+    require_authenticated_user,
+    validate_admin_role,
+)
 from nsls2api.models.slack_models import (
     ProposalSlackChannel,
     SlackChannel,
@@ -98,8 +102,11 @@ async def get_commissioning_proposals(
 @router.get(
     "/proposals/",
     response_model=ProposalFullDetailsList,
-    dependencies=[Depends(validate_admin_role)],
-    description="Not fully functional yet.",
+    dependencies=[Depends(require_authenticated_user)],
+    description=(
+        "Return full details of the proposals that match the filters, one page "
+        "at a time. Requires an API key."
+    ),
 )
 async def get_proposals(
     proposal_id: Annotated[list[str], Query()] = [],
@@ -140,8 +147,11 @@ async def get_proposals(
 @router.get(
     "/proposals/data-sessions",
     response_model=ProposalIdDataSessionList,
-    dependencies=[Depends(validate_admin_role)],
-    description="Return proposal_ids and their data_sessions for matching proposals.",
+    dependencies=[Depends(require_authenticated_user)],
+    description=(
+        "Return proposal_ids and their data_sessions for matching proposals. "
+        "Requires an API key."
+    ),
 )
 async def get_proposals_data_sessions(
     proposal_id: Annotated[list[str], Query()] = [],

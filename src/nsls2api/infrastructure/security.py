@@ -175,6 +175,20 @@ async def get_current_user(
         return SpecialUsers.anonymous
 
 
+async def require_authenticated_user(
+    user: str = Depends(get_current_user),
+) -> str:
+    # Identity check only: any valid API key passes, whatever the user's role.
+    # Compare by identity, so a user who is really named "anonymous" is not
+    # mistaken for the placeholder returned when no key is sent.
+    if user is SpecialUsers.anonymous:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="No API key supplied",
+        )
+    return user
+
+
 async def validate_admin_role(
     request: Request,
     api_key: str = Depends(get_api_key),
