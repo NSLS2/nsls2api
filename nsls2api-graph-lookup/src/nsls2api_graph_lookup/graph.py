@@ -7,6 +7,7 @@ as "not found" could incorrectly empty the proposal groups.
 
 import asyncio
 import logging
+import re
 from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import urlsplit
@@ -54,6 +55,47 @@ def _extension13(obj: dict[str, Any]) -> str:
     return _text(ext.get("extensionAttribute13")) if isinstance(ext, dict) else ""
 
 
+_HEX_PAIR = re.compile(r"[0-9A-Fa-f]{2}")
+
+
+def split_dn(dn: str) -> list[str]:
+    """The components of a distinguished name (RFC 4514), escapes resolved and case folded.
+
+    A comma that is escaped (``\\,`` or ``\\2C``) is part of a value, not a separator, so
+    ``CN=Jane\\,OU=CAM - Users,OU=Service`` is two components, and neither is the OU
+    ``CAM - Users``. Spaces around a component are ignored.
+    """
+    components: list[str] = []
+    current: list[str] = []
+    i = 0
+    while i < len(dn):
+        char = dn[i]
+        if char == "\\" and i + 1 < len(dn):
+            pair = dn[i + 1 : i + 3]
+            if _HEX_PAIR.fullmatch(pair):
+                current.append(chr(int(pair, 16)))
+                i += 3
+            else:
+                current.append(dn[i + 1])
+                i += 2
+            continue
+        if char == ",":
+            components.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+        i += 1
+    components.append("".join(current))
+    return [part.strip().casefold() for part in components if part.strip()]
+
+
+def is_under(dn: list[str], ou: list[str]) -> bool:
+    """Whether the components of ``ou`` appear in ``dn``, next to each other and in order."""
+    if not ou:
+        return False
+    return any(dn[i : i + len(ou)] == ou for i in range(len(dn) - len(ou) + 1))
+
+
 def select_account(
     users: list[dict[str, Any]], preferred_ou: str
 ) -> dict[str, Any] | None:
@@ -68,11 +110,11 @@ def select_account(
         return None
     if len(candidates) == 1:
         return candidates[0]
-    marker = f",{preferred_ou.strip()},".casefold()
+    wanted = split_dn(preferred_ou)
     under_ou = [
         u
         for u in candidates
-        if marker in f",{_text(u.get('onPremisesDistinguishedName'))},".casefold()
+        if is_under(split_dn(_text(u.get("onPremisesDistinguishedName"))), wanted)
     ]
     if len(under_ou) == 1:
         return under_ou[0]

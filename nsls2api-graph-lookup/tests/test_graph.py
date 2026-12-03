@@ -4,8 +4,10 @@ import pytest
 from nsls2api_graph_lookup.graph import (
     MAX_PAGES,
     LookupFailed,
+    is_under,
     odata_string,
     select_account,
+    split_dn,
 )
 from tests.conftest import OU, account, users
 
@@ -294,3 +296,43 @@ async def test_one_unusable_account_among_good_ones_fails_the_lookup(make_graph)
     with pytest.raises(LookupFailed) as caught:
         await client.by_life_number("12345")
     assert caught.value.reason == "bad_response"
+
+
+@pytest.mark.parametrize(
+    "dn",
+    [
+        "CN=Jane\\,OU=CAM - Users,OU=Service,DC=bnl,DC=gov",
+        "CN=Jane\\2COU=CAM - Users,OU=Service,DC=bnl,DC=gov",
+        "CN=Jane\\2cOU=CAM - Users,OU=Service,DC=bnl,DC=gov",
+    ],
+)
+def test_an_escaped_comma_does_not_put_an_account_under_the_preferred_ou(dn):
+    assert is_under(split_dn(dn), split_dn("OU=CAM - Users")) is False
+    first = account(sam="a", dn=dn)
+    second = account(sam="b", dn="CN=Jane,OU=Service,DC=bnl,DC=gov")
+    with pytest.raises(LookupFailed) as caught:
+        select_account([first, second], "OU=CAM - Users")
+    assert caught.value.reason == "ambiguous"
+
+
+def test_an_escaped_comma_in_a_name_does_not_hide_the_real_ou():
+    real = account(sam="a", dn=f"CN=Doe\\, Jane,{OU}")
+    other = account(sam="b", dn="CN=Jane,OU=Service,DC=bnl,DC=gov")
+    assert select_account([other, real], "OU=CAM - Users") is real
+
+
+def test_split_dn_resolves_escapes_and_ignores_case_and_spaces():
+    assert split_dn("CN=Doe\\, Jane , OU=CAM - Users,DC=bnl") == [
+        "cn=doe, jane",
+        "ou=cam - users",
+        "dc=bnl",
+    ]
+    assert split_dn("") == []
+    assert split_dn("CN=a\\") == ["cn=a\\"]  # a lone trailing backslash is kept
+
+
+def test_a_preferred_ou_of_several_components_must_match_next_to_each_other():
+    dn = split_dn("CN=x,OU=CAM - Users,OU=Accounts,DC=bnl")
+    assert is_under(dn, split_dn("OU=CAM - Users,OU=Accounts")) is True
+    assert is_under(dn, split_dn("OU=CAM - Users,DC=bnl")) is False
+    assert is_under(dn, []) is False
