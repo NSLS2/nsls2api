@@ -24,6 +24,8 @@ SELECT = (
     "displayName,givenName,surname,accountEnabled,onPremisesExtensionAttributes"
 )
 MAX_BACKOFF = 5.0
+SAM_ACCOUNT_NAME = "onPremisesSamAccountName"
+MISSING = object()
 
 # Graph returns a long result in pages. A lookup that matches more accounts than this many
 # pages hold is not a lookup of one person, so it fails instead of guessing.
@@ -277,6 +279,16 @@ class GraphClient:
         value = body.get("value") if isinstance(body, dict) else None
         if not isinstance(value, list) or not all(isinstance(u, dict) for u in value):
             raise LookupFailed("bad_response")
+        for user in value:
+            # The query selects this field, so Graph returns it, as null for an account
+            # that has no on-premises username. An account without it, or with something
+            # else in it, is an unusable answer, not a cloud-only account.
+            sam = user.get(SAM_ACCOUNT_NAME, MISSING)
+            if sam is MISSING or not (sam is None or isinstance(sam, str)):
+                log.warning(
+                    "Graph returned an account without a usable %s", SAM_ACCOUNT_NAME
+                )
+                raise LookupFailed("bad_response")
         next_link = body.get("@odata.nextLink")
         if next_link is not None and not isinstance(next_link, str):
             raise LookupFailed("bad_response")

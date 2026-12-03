@@ -263,3 +263,34 @@ async def test_a_throttled_later_page_is_retried(make_graph, sleeps):
     assert (await client.by_life_number("12345")).username == "jdoe"
     assert sleeps == [2.0]
     assert len(fake.requests) == 3
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {},
+        {"id": "x"},
+        {"id": "x", "onPremisesSamAccountName": 123},
+        {"id": "x", "onPremisesSamAccountName": ["jdoe"]},
+        {"id": "x", "onPremisesSamAccountName": {"a": 1}},
+    ],
+)
+async def test_an_account_without_a_usable_username_field_is_a_failure_not_a_404(
+    make_graph, item
+):
+    client, _, _ = make_graph(users(item))
+    with pytest.raises(LookupFailed) as caught:
+        await client.by_life_number("12345")
+    assert caught.value.reason == "bad_response"
+
+
+async def test_an_explicit_null_username_is_a_cloud_only_account(make_graph):
+    client, _, _ = make_graph(users({"id": "x", "onPremisesSamAccountName": None}))
+    assert await client.by_life_number("12345") is None
+
+
+async def test_one_unusable_account_among_good_ones_fails_the_lookup(make_graph):
+    client, _, _ = make_graph(users(account(), {"id": "x"}))
+    with pytest.raises(LookupFailed) as caught:
+        await client.by_life_number("12345")
+    assert caught.value.reason == "bad_response"

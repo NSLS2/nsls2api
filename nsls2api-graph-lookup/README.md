@@ -36,6 +36,10 @@ left, it is the answer. If several are left, the one whose
 `onPremisesDistinguishedName` is under `OU=CAM - Users` (`GRAPH_LOOKUP_PREFERRED_OU`) is
 chosen. If that does not leave exactly one, the lookup fails with reason `ambiguous`.
 
+An account in the answer that has no `onPremisesSamAccountName` field, or one that is not text or
+null, makes the lookup fail with reason `bad_response`: the service selects the field, so Graph
+returns it, as null for a cloud-only account.
+
 Graph returns a long result in pages. The service collects the matches from every page
 before it chooses (it follows `@odata.nextLink`, only to the Graph host), and fails with reason
 `too_many_results` if there are more than 5 pages.
