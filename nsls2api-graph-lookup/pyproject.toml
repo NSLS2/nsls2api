@@ -21,6 +21,7 @@ dependencies = [
     "cryptography",
     "fastapi",
     "httpx2",
+    "loki-logger-handler==1.1.2",
     "msal",
     "prometheus-client",
     "pydantic",

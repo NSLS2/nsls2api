@@ -163,3 +163,23 @@ async def test_a_ca_bundle_is_used_through_an_ssl_context(
     )
     graph = build_graph_client(options, Metrics())
     await graph.aclose()
+
+
+async def test_an_unexpected_error_is_503_and_logs_only_its_type(client_for, caplog):
+    class Broken:
+        async def by_life_number(self, value):
+            raise RuntimeError("http://graph/users?$filter=employeeId eq '998877'")
+
+    from nsls2api_graph_lookup.metrics import Metrics
+
+    app = create_app(graph=Broken(), metrics=Metrics())
+    http = httpx2.AsyncClient(
+        transport=httpx2.ASGITransport(app=app), base_url="http://lookup"
+    )
+    with caplog.at_level("DEBUG"):
+        response = await http.get("/v1/users/by-life-number/998877")
+    assert response.status_code == 503
+    assert response.json() == {"error": "lookup_failed", "reason": "internal"}
+    assert "type=RuntimeError" in caplog.text
+    assert "998877" not in caplog.text
+    assert "Traceback" not in caplog.text

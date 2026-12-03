@@ -19,7 +19,7 @@ It replaces the calls nsls2api makes to the BNL People API for usernames.
 | --- | --- |
 | 200 | Found. The body has `username` and, when Graph has them, `life_number`, `email`, `display_name`, `first_name`, `last_name` and `account_enabled`. |
 | 404 | Graph answered, and no account matches. Only this status means "not found". |
-| 503 | No usable answer: no token, Graph unreachable, throttled, an error, an unexpected body, or several accounts that cannot be told apart. The body is `{"error": "lookup_failed", "reason": "..."}`. |
+| 503 | No usable answer: no token, Graph unreachable, throttled, an error, an unexpected body, an unexpected error, or several accounts that cannot be told apart. The body is `{"error": "lookup_failed", "reason": "..."}`. |
 | 422 | The identifier is malformed. No request is made to Graph. |
 
 **A caller must treat 503 as "unknown" and keep what it has stored.** It must never read it
@@ -72,12 +72,38 @@ uv run nsls2api-graph-lookup
 Install with `uv sync --frozen` from the committed `uv.lock`, and never resolve
 dependencies when the service starts.
 
+## Logging to Loki
+
+Logs always go to stderr (the journal). They are also pushed to Loki, as JSON lines, when
+this is configured through the environment. Nothing site-specific is in the code.
+
+| Variable | Meaning |
+| --- | --- |
+| `LOKI_URL` | Push endpoint. Empty (the default) turns pushing off. |
+| `LOKI_PUSH_SECRET` | The secret that authorises a push. |
+| `LOKI_PUSH_SECRET_HEADER` | Name of the request header that carries the secret. |
+| `LOKI_ENVIRONMENT` | Value of the `deployment_environment_name` label. |
+| `LOKI_HOST` | Value of the `host` label. Defaults to the host's fully qualified name. |
+
+If `LOKI_URL` is set but the secret or its header name is not, pushing stays off and a
+warning says so.
+
+- The stream labels are `service_name` (`nsls2api-graph-lookup`), `deployment_environment_name`
+  and `host`. The level and everything else are in the JSON line, not labels.
+- Only the service's own loggers and uvicorn's error logger are pushed, not third-party
+  libraries.
+- Credentials are masked before a line leaves the process, in the journal and in Loki: the
+  configured push secret, bearer tokens, JWTs and PEM private keys, and any field whose name
+  looks like a secret. A failed push is reported on stderr, masked, in one line.
+- Pushes have a network timeout, and buffered lines are sent when the service stops.
+
 ## What it logs and keeps
 
 No identifier (life number, username, e-mail) and no account data is logged or kept: the
 uvicorn access log is off, and `httpx2`, `httpcore2`, `msal` and `urllib3` are held at
 WARNING because their request lines hold the URL. Logs and metrics carry only the kind of
-lookup, the result and a short reason. Nothing is cached between requests, apart from the
+lookup, the result and a short reason. An unexpected error is logged as its type only, and
+the answer is 503 with reason `internal`. Nothing is cached between requests, apart from the
 Graph token that MSAL keeps in memory.
 
 ## Development

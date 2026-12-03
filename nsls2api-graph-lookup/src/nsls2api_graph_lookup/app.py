@@ -96,15 +96,28 @@ def create_app(
         body = {"error": code} | ({"reason": reason} if reason else {})
         return JSONResponse(body, status_code=status)
 
+    def failed(kind: str, reason: str) -> JSONResponse:
+        metrics.lookups.labels(kind, "failed").inc()
+        metrics.failures.labels(reason).inc()
+        if reason != "internal":
+            log.warning("lookup failed: kind=%s reason=%s", kind, reason)
+        return error(503, "lookup_failed", reason)
+
     async def answer(kind: str, lookup: Awaitable[User | None]) -> User | JSONResponse:
         # Nothing identifying is logged or kept: not the identifier, not the account.
         try:
             user = await lookup
         except LookupFailed as exc:
-            metrics.lookups.labels(kind, "failed").inc()
-            metrics.failures.labels(exc.reason).inc()
-            log.warning("lookup failed: kind=%s reason=%s", kind, exc.reason)
-            return error(503, "lookup_failed", exc.reason)
+            return failed(kind, exc.reason)
+        except Exception as exc:  # noqa: BLE001 - whatever it is, the answer is "unknown"
+            # Only the exception type is logged: its message, and a traceback, can hold
+            # the URL of the request, and so the identifier that was looked up.
+            log.error(
+                "unexpected error in a lookup: kind=%s type=%s",
+                kind,
+                type(exc).__name__,
+            )
+            return failed(kind, "internal")
         if user is None:
             metrics.lookups.labels(kind, "not_found").inc()
             return error(404, "not_found")
