@@ -534,3 +534,54 @@ async def test_slack_new_endpoints_unexpected_errors_are_private(
         response = await client.request(method, f"{SLACK_PATH}{suffix}", **kwargs)
     assert response.status_code == 500
     assert "synthetic-internal-database-details" not in response.text
+
+
+LIST_PATHS = ("/v1/proposals/", "/v1/proposals/data-sessions")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("path", LIST_PATHS)
+async def test_proposal_list_requires_api_key(path):
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.get(path)
+    assert response.status_code == 401
+    assert response.json()["detail"] == "No API key supplied"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("path", LIST_PATHS)
+async def test_proposal_list_rejects_invalid_api_key(path):
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.get(
+            path, headers={"Authorization": "nsls2-api-invalid"}
+        )
+    assert response.status_code == 401
+    assert response.json()["detail"] == "Invalid API key"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("path", LIST_PATHS)
+@pytest.mark.parametrize("role", [ApiUserRole.user, ApiUserRole.staff])
+async def test_proposal_list_allows_non_admin_api_key(path, role, api_key):
+    await set_user_role("test_user", role)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.get(path, headers={"Authorization": api_key["key"]})
+    assert response.status_code == 200
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("path", LIST_PATHS)
+async def test_proposal_list_allows_admin_api_key(path, admin_api_key):
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.get(
+            path, headers={"Authorization": admin_api_key["key"]}
+        )
+    assert response.status_code == 200
