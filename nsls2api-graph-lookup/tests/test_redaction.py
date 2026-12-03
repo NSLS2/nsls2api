@@ -79,3 +79,20 @@ def test_the_filter_masks_the_message_and_the_traceback():
     assert JWT not in text
     assert SECRET not in text
     assert record.exc_info is None
+
+
+def test_the_filter_masks_the_stack_info_that_the_formatter_appends():
+    stack = f'Stack (most recent call last):\n  File "x.py", line 1, in f\n    use({SECRET!r})'
+    record = logging.LogRecord("x", logging.WARNING, __file__, 1, "msg", None, None)
+    record.stack_info = stack
+    MaskingFilter(make_redactor([SECRET])).filter(record)
+    output = logging.Formatter("%(message)s").format(record)
+    assert "msg" in output
+    assert "Stack (most recent call last)" in output
+    assert SECRET not in output
+
+
+def test_a_record_without_stack_info_is_left_alone():
+    record = logging.LogRecord("x", logging.INFO, __file__, 1, "msg", None, None)
+    MaskingFilter(make_redactor([SECRET])).filter(record)
+    assert record.stack_info is None

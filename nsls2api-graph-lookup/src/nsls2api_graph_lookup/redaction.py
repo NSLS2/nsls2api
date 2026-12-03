@@ -111,7 +111,7 @@ def redact_value(value: Any, redact: Callable[[str], str]) -> Any:
 
 
 class MaskingFilter(logging.Filter):
-    """Mask credentials in a record's message and traceback before any handler sees it."""
+    """Mask credentials in a record's message, traceback and stack before any handler sees it."""
 
     def __init__(self, redact: Callable[[str], str]) -> None:
         super().__init__()
@@ -126,4 +126,7 @@ class MaskingFilter(logging.Filter):
                 record.exc_text or logging.Formatter().formatException(record.exc_info)
             )
             record.exc_info = None
+        if record.stack_info:
+            # The standard formatter appends this on its own, after the traceback.
+            record.stack_info = self._redact(record.stack_info)
         return True
