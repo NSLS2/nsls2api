@@ -1,5 +1,6 @@
 import base64
 import datetime
+import os
 from pathlib import Path
 
 import httpx2
@@ -14,6 +15,14 @@ from nsls2api_graph_lookup.graph import GraphClient
 from nsls2api_graph_lookup.metrics import Metrics
 
 OU = "OU=CAM - Users,OU=Accounts,DC=bnl,DC=gov"
+
+
+@pytest.fixture(autouse=True)
+def no_otel_environment(monkeypatch):
+    """Tests start without OpenTelemetry settings, so nothing is pushed by accident."""
+    for name in list(os.environ):
+        if name.startswith(("OTEL_", "LOKI_")):
+            monkeypatch.delenv(name)
 
 
 @pytest.fixture

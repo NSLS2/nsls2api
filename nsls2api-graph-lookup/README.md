@@ -72,6 +72,30 @@ uv run nsls2api-graph-lookup
 Install with `uv sync --frozen` from the committed `uv.lock`, and never resolve
 dependencies when the service starts.
 
+## Metrics
+
+Three counters, defined once with OpenTelemetry and exposed two ways:
+
+| Name | Labels |
+| --- | --- |
+| `graph_lookup_lookups_total` | `kind` (`life_number`, `username`, `email`), `result` (`found`, `not_found`, `failed`) |
+| `graph_lookup_graph_requests_total` | `outcome` (`ok`, `unauthorized`, `throttled`, `error`, `unreachable`) |
+| `graph_lookup_failures_total` | `reason` |
+
+- `GET /metrics` serves them in the Prometheus text format.
+- When `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` is set they are also pushed over OTLP/HTTP, with
+  the standard OpenTelemetry settings: `OTEL_EXPORTER_OTLP_METRICS_HEADERS`,
+  `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_SERVICE_NAME` and `OTEL_METRIC_EXPORT_INTERVAL`. Nothing is
+  pushed unless that endpoint is set; the generic `OTEL_EXPORTER_OTLP_ENDPOINT` does not turn it on.
+- The values are always cumulative, whatever `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`
+  says, because receivers commonly refuse delta values.
+- The resource has `service.name` (`nsls2api-graph-lookup`) and `service.instance.id` (the host's
+  fully qualified name), unless the environment sets them. Set `service.instance.id` to the
+  host name when you override the resource: a random value starts new series at every restart.
+- The counters are named without `_total`; both exporters add it, so the OTLP name and the
+  Prometheus name end up the same.
+- The values of the OTLP header settings are masked in logs.
+
 ## Logging to Loki
 
 Logs always go to stderr (the journal). They are also pushed to Loki, as JSON lines, when

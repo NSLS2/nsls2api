@@ -1,26 +1,109 @@
-from prometheus_client import CollectorRegistry, Counter
+"""Metrics, defined once and exposed two ways.
+
+``/metrics`` serves them in the Prometheus text format. When
+``OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`` is set they are also pushed over OTLP/HTTP, with
+the standard OpenTelemetry settings: ``OTEL_EXPORTER_OTLP_METRICS_HEADERS``,
+``OTEL_RESOURCE_ATTRIBUTES``, ``OTEL_SERVICE_NAME`` and ``OTEL_METRIC_EXPORT_INTERVAL``.
+Nothing is pushed unless that endpoint is set.
+
+The counters are named without ``_total``: both exporters add it, so that the Prometheus
+name and the name a backend stores for the OTLP metric are the same, for example
+``graph_lookup_lookups_total``.
+"""
+
+import os
+import socket
+
+from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
+from opentelemetry.exporter.prometheus import PrometheusMetricReader
+from opentelemetry.sdk.metrics import (
+    Counter,
+    Histogram,
+    MeterProvider,
+    ObservableCounter,
+    ObservableGauge,
+    ObservableUpDownCounter,
+    UpDownCounter,
+)
+from opentelemetry.sdk.metrics.export import (
+    AggregationTemporality,
+    PeriodicExportingMetricReader,
+)
+from opentelemetry.sdk.resources import OTELResourceDetector, Resource
+from prometheus_client import CollectorRegistry, generate_latest
+
+SERVICE_NAME = "nsls2api-graph-lookup"
+OTLP_METRICS_ENDPOINT = "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"
+
+# Cumulative values only: the receiving side refuses delta metrics, and the environment
+# must not be able to switch this.
+_CUMULATIVE = {
+    kind: AggregationTemporality.CUMULATIVE
+    for kind in (
+        Counter,
+        Histogram,
+        ObservableCounter,
+        ObservableGauge,
+        ObservableUpDownCounter,
+        UpDownCounter,
+    )
+}
+
+
+def make_resource() -> Resource:
+    """The service name and instance, which the OpenTelemetry environment variables override.
+
+    ``service.instance.id`` is the host name, so that the same service on two hosts is two
+    series, and a restart does not start a new one.
+    """
+    defaults = Resource(
+        {"service.name": SERVICE_NAME, "service.instance.id": socket.getfqdn()}
+    )
+    return defaults.merge(OTELResourceDetector().detect())
 
 
 class Metrics:
-    """Counters on a registry of their own, so each app (and each test) starts at zero."""
-
     def __init__(self) -> None:
         self.registry = CollectorRegistry()
-        self.lookups = Counter(
-            "graph_lookup_lookups_total",
-            "Lookups answered, by kind and result (found, not_found, failed).",
-            ["kind", "result"],
-            registry=self.registry,
+        readers: list = [
+            PrometheusMetricReader(
+                registry=self.registry,
+                disable_target_info=True,
+                scope_info_enabled=False,
+            )
+        ]
+        self.exports_otlp = bool(os.environ.get(OTLP_METRICS_ENDPOINT))
+        if self.exports_otlp:
+            exporter = OTLPMetricExporter(preferred_temporality=_CUMULATIVE)
+            readers.append(PeriodicExportingMetricReader(exporter))
+        # The provider is not made the global one, so each app (and each test) has its own.
+        self._provider = MeterProvider(resource=make_resource(), metric_readers=readers)
+        meter = self._provider.get_meter("nsls2api_graph_lookup")
+        self._lookups = meter.create_counter(
+            "graph_lookup_lookups",
+            description="Lookups answered, by kind and result (found, not_found, failed).",
         )
-        self.graph_requests = Counter(
-            "graph_lookup_graph_requests_total",
-            "Requests to Microsoft Graph, by outcome.",
-            ["outcome"],
-            registry=self.registry,
+        self._graph_requests = meter.create_counter(
+            "graph_lookup_graph_requests",
+            description="Requests to Microsoft Graph, by outcome.",
         )
-        self.failures = Counter(
-            "graph_lookup_failures_total",
-            "Failed lookups, by reason.",
-            ["reason"],
-            registry=self.registry,
+        self._failures = meter.create_counter(
+            "graph_lookup_failures",
+            description="Failed lookups, by reason.",
         )
+
+    def lookup(self, kind: str, result: str) -> None:
+        self._lookups.add(1, {"kind": kind, "result": result})
+
+    def graph_request(self, outcome: str) -> None:
+        self._graph_requests.add(1, {"outcome": outcome})
+
+    def failure(self, reason: str) -> None:
+        self._failures.add(1, {"reason": reason})
+
+    def render(self) -> bytes:
+        return generate_latest(self.registry)
+
+    def shutdown(self) -> None:
+        """Send what is pending over OTLP, and stop the exporter."""
+        self._provider.shutdown()

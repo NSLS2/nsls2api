@@ -2,7 +2,7 @@
 
 import logging
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 from urllib.parse import quote, quote_plus, unquote
 
@@ -31,6 +31,17 @@ _PATTERNS = (
 _SENSITIVE_FIELD = re.compile(
     r"secret|token|password|passwd|authorization|private_key|api_key", re.IGNORECASE
 )
+
+
+def header_secrets(environ: Mapping[str, str]) -> list[str]:
+    """The values of the OTLP header settings (``name=value,name=value``): they carry a credential."""
+    secrets = []
+    for name in ("OTEL_EXPORTER_OTLP_METRICS_HEADERS", "OTEL_EXPORTER_OTLP_HEADERS"):
+        for pair in environ.get(name, "").split(","):
+            _, found, value = pair.partition("=")
+            if found and value.strip():
+                secrets.append(unquote(value.strip()))
+    return secrets
 
 
 def secret_forms(secrets: Iterable[str]) -> list[str]:

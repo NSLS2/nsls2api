@@ -175,7 +175,7 @@ class GraphClient:
             return await self._get_users(params)
 
     def _record(self, outcome: str) -> None:
-        self._metrics.graph_requests.labels(outcome).inc()
+        self._metrics.graph_request(outcome)
 
     async def _get_users(self, params: dict[str, str]) -> list[dict[str, Any]]:
         force_refresh = False

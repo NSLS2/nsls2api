@@ -14,7 +14,7 @@ from typing import Annotated
 import httpx2
 from fastapi import FastAPI, Path
 from fastapi.responses import JSONResponse, PlainTextResponse
-from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
+from prometheus_client import CONTENT_TYPE_LATEST
 
 from nsls2api_graph_lookup.auth import MsalTokenProvider
 from nsls2api_graph_lookup.config import Settings, get_settings
@@ -83,6 +83,7 @@ def create_app(
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         yield
         await graph.aclose()
+        metrics.shutdown()
 
     # No /docs or /redoc (they load scripts from a CDN); /openapi.json is the contract.
     app = FastAPI(
@@ -97,8 +98,8 @@ def create_app(
         return JSONResponse(body, status_code=status)
 
     def failed(kind: str, reason: str) -> JSONResponse:
-        metrics.lookups.labels(kind, "failed").inc()
-        metrics.failures.labels(reason).inc()
+        metrics.lookup(kind, "failed")
+        metrics.failure(reason)
         if reason != "internal":
             log.warning("lookup failed: kind=%s reason=%s", kind, reason)
         return error(503, "lookup_failed", reason)
@@ -119,9 +120,9 @@ def create_app(
             )
             return failed(kind, "internal")
         if user is None:
-            metrics.lookups.labels(kind, "not_found").inc()
+            metrics.lookup(kind, "not_found")
             return error(404, "not_found")
-        metrics.lookups.labels(kind, "found").inc()
+        metrics.lookup(kind, "found")
         return user
 
     @app.get(
@@ -151,7 +152,7 @@ def create_app(
     @app.get("/metrics")
     async def prometheus_metrics() -> PlainTextResponse:
         return PlainTextResponse(
-            generate_latest(metrics.registry).decode(), media_type=CONTENT_TYPE_LATEST
+            metrics.render().decode(), media_type=CONTENT_TYPE_LATEST
         )
 
     return app
