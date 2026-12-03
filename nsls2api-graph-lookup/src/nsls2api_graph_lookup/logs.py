@@ -38,3 +38,14 @@ def configure_logging(
         for name in LOKI_LOGGERS:
             logging.getLogger(name).addHandler(handler)
     return handler
+
+
+def flush_logs() -> None:
+    """Send what the Loki handler has buffered.
+
+    uvicorn re-raises SIGTERM after a clean shutdown, so Python's own exit hooks, which
+    would flush the handler, never run. The application calls this as it shuts down.
+    """
+    for name in LOKI_LOGGERS:
+        for handler in logging.getLogger(name).handlers:
+            handler.flush()

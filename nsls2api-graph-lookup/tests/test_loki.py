@@ -236,3 +236,23 @@ async def test_no_identifier_reaches_loki_when_a_lookup_fails(
     text = pushed_text(loki_server)
     assert "reason=graph_error" in text
     assert "998877" not in text
+
+
+async def test_buffered_lines_are_sent_when_the_application_shuts_down(
+    attached, loki_server
+):
+    from nsls2api_graph_lookup.app import create_app
+    from nsls2api_graph_lookup.graph import GraphClient
+
+    class NoTokens:
+        async def token(self, *, force_refresh=False):
+            return "t"
+
+    import httpx2
+
+    graph = GraphClient(httpx2.AsyncClient(), NoTokens())
+    app = create_app(graph=graph)
+    async with app.router.lifespan_context(app):
+        logging.getLogger("nsls2api_graph_lookup").warning("last words")
+        assert loki_server.pushes == []
+    assert [line["message"] for line in pushed_lines(loki_server)] == ["last words"]

@@ -20,6 +20,7 @@ from nsls2api_graph_lookup.auth import MsalTokenProvider
 from nsls2api_graph_lookup.config import Settings, get_settings
 from nsls2api_graph_lookup.credentials import load_credentials
 from nsls2api_graph_lookup.graph import GraphClient, LookupFailed
+from nsls2api_graph_lookup.logs import flush_logs
 from nsls2api_graph_lookup.metrics import Metrics
 from nsls2api_graph_lookup.models import User
 
@@ -84,6 +85,7 @@ def create_app(
         yield
         await graph.aclose()
         metrics.shutdown()
+        flush_logs()
 
     # No /docs or /redoc (they load scripts from a CDN); /openapi.json is the contract.
     app = FastAPI(

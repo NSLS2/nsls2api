@@ -119,7 +119,8 @@ warning says so.
 - Credentials are masked before a line leaves the process, in the journal and in Loki: the
   configured push secret, bearer tokens, JWTs and PEM private keys, and any field whose name
   looks like a secret. A failed push is reported on stderr, masked, in one line.
-- Pushes have a network timeout, and buffered lines are sent when the service stops.
+- Pushes have a network timeout. Buffered lines are sent every few seconds and when the
+  application shuts down.
 
 ## What it logs and keeps
 
