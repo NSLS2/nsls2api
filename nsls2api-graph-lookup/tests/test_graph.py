@@ -1,7 +1,12 @@
 import httpx2
 import pytest
 
-from nsls2api_graph_lookup.graph import LookupFailed, odata_string, select_account
+from nsls2api_graph_lookup.graph import (
+    MAX_PAGES,
+    LookupFailed,
+    odata_string,
+    select_account,
+)
 from tests.conftest import OU, account, users
 
 
@@ -192,3 +197,69 @@ async def test_an_unexpected_body_is_a_failure(make_graph, response):
     with pytest.raises(LookupFailed) as caught:
         await client.by_life_number("12345")
     assert caught.value.reason == "bad_response"
+
+
+NEXT = "https://graph.microsoft.com/v1.0/users?$filter=employeeId%20eq%20'12345'&$skiptoken=abc"
+
+
+def page(*items, next_link=None):
+    body = {"value": list(items)}
+    if next_link:
+        body["@odata.nextLink"] = next_link
+    return httpx2.Response(200, json=body)
+
+
+async def test_the_account_on_a_later_page_is_found(make_graph):
+    cloud_only = account(sam=None, dn="")
+    client, fake, _ = make_graph(page(cloud_only, next_link=NEXT), page(account()))
+    assert (await client.by_life_number("12345")).username == "jdoe"
+    assert len(fake.requests) == 2
+    # the next link is used as Graph gave it: its query already holds the filter
+    assert str(fake.requests[1].url) == NEXT
+    assert fake.requests[1].headers["Authorization"] == "Bearer test-token"
+
+
+async def test_ambiguity_is_judged_across_all_pages(make_graph):
+    first = account(sam="a")
+    second = account(sam="b")
+    client, _, _ = make_graph(page(first, next_link=NEXT), page(second))
+    with pytest.raises(LookupFailed) as caught:
+        await client.by_life_number("12345")
+    assert caught.value.reason == "ambiguous"
+
+
+async def test_more_pages_than_the_limit_fail_instead_of_guessing(make_graph):
+    client, fake, _ = make_graph(page(account(sam=None, dn=""), next_link=NEXT))
+    with pytest.raises(LookupFailed) as caught:
+        await client.by_life_number("12345")
+    assert caught.value.reason == "too_many_results"
+    assert len(fake.requests) == MAX_PAGES
+
+
+async def test_a_next_link_to_another_host_is_not_followed(make_graph):
+    elsewhere = "https://evil.example.org/v1.0/users?$skiptoken=abc"
+    client, fake, _ = make_graph(page(account(sam=None, dn=""), next_link=elsewhere))
+    with pytest.raises(LookupFailed) as caught:
+        await client.by_life_number("12345")
+    assert caught.value.reason == "bad_response"
+    assert len(fake.requests) == 1  # the token was never sent to the other host
+
+
+async def test_a_next_link_that_is_not_text_is_a_failure(make_graph):
+    client, _, _ = make_graph(
+        httpx2.Response(200, json={"value": [], "@odata.nextLink": 5})
+    )
+    with pytest.raises(LookupFailed) as caught:
+        await client.by_life_number("12345")
+    assert caught.value.reason == "bad_response"
+
+
+async def test_a_throttled_later_page_is_retried(make_graph, sleeps):
+    client, fake, _ = make_graph(
+        page(account(sam=None, dn=""), next_link=NEXT),
+        httpx2.Response(429, headers={"Retry-After": "2"}),
+        page(account()),
+    )
+    assert (await client.by_life_number("12345")).username == "jdoe"
+    assert sleeps == [2.0]
+    assert len(fake.requests) == 3

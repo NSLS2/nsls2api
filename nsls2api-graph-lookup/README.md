@@ -36,6 +36,10 @@ left, it is the answer. If several are left, the one whose
 `onPremisesDistinguishedName` is under `OU=CAM - Users` (`GRAPH_LOOKUP_PREFERRED_OU`) is
 chosen. If that does not leave exactly one, the lookup fails with reason `ambiguous`.
 
+Graph returns a long result in pages. The service collects the matches from every page
+before it chooses (it follows `@odata.nextLink`, only to the Graph host), and fails with reason
+`too_many_results` if there are more than 5 pages.
+
 ## Configuration
 
 Environment variables, set by the systemd unit.

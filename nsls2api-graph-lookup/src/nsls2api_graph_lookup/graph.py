@@ -9,6 +9,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx2
 
@@ -23,6 +24,10 @@ SELECT = (
     "displayName,givenName,surname,accountEnabled,onPremisesExtensionAttributes"
 )
 MAX_BACKOFF = 5.0
+
+# Graph returns a long result in pages. A lookup that matches more accounts than this many
+# pages hold is not a lookup of one person, so it fails instead of guessing.
+MAX_PAGES = 5
 
 
 class LookupFailed(Exception):
@@ -177,7 +182,35 @@ class GraphClient:
     def _record(self, outcome: str) -> None:
         self._metrics.graph_request(outcome)
 
+    def _same_origin(self, url: str) -> bool:
+        """Whether ``url`` is on the Graph host: the token must never go anywhere else."""
+        wanted, given = urlsplit(self._graph_url), urlsplit(url)
+        return (given.scheme, given.netloc) == (wanted.scheme, wanted.netloc)
+
     async def _get_users(self, params: dict[str, str]) -> list[dict[str, Any]]:
+        """All matching accounts, from every page, before any is chosen.
+
+        Choosing from the first page alone could report "not found" because that page held
+        only cloud accounts, or miss that two accounts under the preferred OU exist.
+        """
+        users: list[dict[str, Any]] = []
+        url, page_params = f"{self._graph_url}/users", params
+        for _ in range(MAX_PAGES):
+            page, next_link = await self._get_page(url, page_params)
+            users.extend(page)
+            if not next_link:
+                return users
+            if not self._same_origin(next_link):
+                log.warning("Graph returned a next page on another host")
+                raise LookupFailed("bad_response")
+            # The link carries the query, including the filter, so it is used as it is.
+            url, page_params = next_link, None
+        log.warning("Graph returned more than %s pages", MAX_PAGES)
+        raise LookupFailed("too_many_results")
+
+    async def _get_page(
+        self, url: str, params: dict[str, str] | None
+    ) -> tuple[list[dict[str, Any]], str | None]:
         force_refresh = False
         unauthorized_seen = False
         for attempt in range(self._max_retries + 1):
@@ -190,7 +223,7 @@ class GraphClient:
             force_refresh = False
             try:
                 response = await self._http.get(
-                    f"{self._graph_url}/users",
+                    url,
                     params=params,
                     headers={
                         "Authorization": f"Bearer {token}",
@@ -236,7 +269,7 @@ class GraphClient:
         raise LookupFailed("graph_error")  # unreachable: the last attempt always raises
 
     @staticmethod
-    def _parse(response: httpx2.Response) -> list[dict[str, Any]]:
+    def _parse(response: httpx2.Response) -> tuple[list[dict[str, Any]], str | None]:
         try:
             body = response.json()
         except ValueError as exc:
@@ -244,4 +277,7 @@ class GraphClient:
         value = body.get("value") if isinstance(body, dict) else None
         if not isinstance(value, list) or not all(isinstance(u, dict) for u in value):
             raise LookupFailed("bad_response")
-        return value
+        next_link = body.get("@odata.nextLink")
+        if next_link is not None and not isinstance(next_link, str):
+            raise LookupFailed("bad_response")
+        return value, next_link
