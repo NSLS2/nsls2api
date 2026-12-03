@@ -255,10 +255,14 @@ class GraphClient:
     async def _get_page(
         self, url: str, params: dict[str, str] | None
     ) -> tuple[list[dict[str, Any]], str | None]:
+        # Transient faults (a timeout, 429, 5xx) are retried up to max_retries times. A
+        # rejected token is replaced once, whatever is left of that budget: it is not a
+        # transient fault, and a revoked token would otherwise fail every lookup until it
+        # expires.
+        transient_retries = 0
+        refreshed = False
         force_refresh = False
-        unauthorized_seen = False
-        for attempt in range(self._max_retries + 1):
-            last = attempt == self._max_retries
+        while True:
             try:
                 token = await self._tokens.token(force_refresh=force_refresh)
             except TokenError as exc:
@@ -278,29 +282,30 @@ class GraphClient:
             except httpx2.HTTPError as exc:
                 self._record("unreachable")
                 log.warning("cannot reach Graph (%s)", type(exc).__name__)
-                if last:
+                if transient_retries >= self._max_retries:
                     raise LookupFailed("graph_unreachable") from exc
-                await self._sleep(self.backoff(attempt))
+                await self._sleep(self.backoff(transient_retries))
+                transient_retries += 1
                 continue
 
             status = response.status_code
             if status == 200:
                 self._record("ok")
                 return self._parse(response)
-            if status == 401 and not unauthorized_seen and not last:
-                # The cached token may have been revoked: sign in again, once.
+            if status == 401 and not refreshed:
                 self._record("unauthorized")
-                unauthorized_seen = True
+                refreshed = True
                 force_refresh = True
                 continue
             if status == 429 or status >= 500:
                 self._record("throttled" if status == 429 else "error")
                 log.warning("Graph answered HTTP %s", status)
-                if last:
+                if transient_retries >= self._max_retries:
                     raise LookupFailed(
                         "graph_throttled" if status == 429 else "graph_error"
                     )
-                await self._sleep(self._wait_for(response, attempt))
+                await self._sleep(self._wait_for(response, transient_retries))
+                transient_retries += 1
                 continue
             self._record("error")
             hint = (
@@ -310,7 +315,6 @@ class GraphClient:
             )
             log.warning("Graph answered HTTP %s%s", status, hint)
             raise LookupFailed("graph_error")
-        raise LookupFailed("graph_error")  # unreachable: the last attempt always raises
 
     @staticmethod
     def _parse(response: httpx2.Response) -> tuple[list[dict[str, Any]], str | None]:

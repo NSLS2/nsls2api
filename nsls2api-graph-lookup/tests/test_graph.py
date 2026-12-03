@@ -336,3 +336,38 @@ def test_a_preferred_ou_of_several_components_must_match_next_to_each_other():
     assert is_under(dn, split_dn("OU=CAM - Users,OU=Accounts")) is True
     assert is_under(dn, split_dn("OU=CAM - Users,DC=bnl")) is False
     assert is_under(dn, []) is False
+
+
+async def test_a_rejected_token_is_replaced_even_with_retries_disabled(make_graph):
+    client, fake, tokens = make_graph(
+        httpx2.Response(401), users(account()), max_retries=0
+    )
+    assert (await client.by_life_number("12345")).username == "jdoe"
+    assert tokens.calls == [False, True]
+    assert len(fake.requests) == 2
+
+
+async def test_a_rejected_token_is_replaced_after_the_transient_retries_are_used_up(
+    make_graph, sleeps
+):
+    client, fake, tokens = make_graph(
+        httpx2.Response(503),
+        httpx2.Response(503),
+        httpx2.Response(401),
+        users(account()),
+        max_retries=2,
+    )
+    assert (await client.by_life_number("12345")).username == "jdoe"
+    assert tokens.calls == [False, False, False, True]
+    assert len(fake.requests) == 4
+    assert len(sleeps) == 2
+
+
+async def test_the_refresh_does_not_give_back_the_transient_retries(make_graph):
+    client, fake, _ = make_graph(
+        httpx2.Response(401), httpx2.Response(503), max_retries=0
+    )
+    with pytest.raises(LookupFailed) as caught:
+        await client.by_life_number("12345")
+    assert caught.value.reason == "graph_error"
+    assert len(fake.requests) == 2
