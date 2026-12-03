@@ -26,7 +26,7 @@ It replaces the calls nsls2api makes to the BNL People API for usernames.
 as "not found": a fault that looks like "not found" could incorrectly empty the proposal groups.
 
 Other routes: `GET /healthz` (the process is up), `GET /readyz` (a Graph token can be
-obtained), `GET /metrics` (Prometheus) and `GET /openapi.json`.
+obtained, and nothing more), `GET /metrics` (Prometheus) and `GET /openapi.json`.
 
 ### Several accounts for one identifier
 
@@ -63,7 +63,10 @@ Environment variables, set by the systemd unit.
 | `GRAPH_LOOKUP_LOG_LEVEL` | `INFO` | |
 
 A missing or unusable key or certificate stops the service at start-up with a clear
-message. A fault in Entra or Graph does not: lookups answer 503 and `/readyz` says so.
+message. A fault in Entra or Graph does not: lookups answer 503 and the failure counters
+say so. `/readyz` reports only that a token can be obtained, so it shows an Entra or
+certificate fault but not a Graph outage; it makes no request to Graph. Watch
+`graph_lookup_graph_requests_total` and `graph_lookup_failures_total` for that.
 
 ## Running
 
