@@ -96,7 +96,9 @@ Four counters, defined once with OpenTelemetry and exposed two ways:
   (`choice`): `none` (no account), `cloud_only` (accounts, none with a username), `single`,
   `preferred_ou` (several, one under the preferred OU) or `ambiguous` (several that cannot be
   told apart). It shows how often an identifier has more than one account and how the service
-  resolved it. An e-mail lookup that falls back to the second query is counted twice.
+  resolved it. `matched` and `usable` count what Graph returned; in the e-mail fallback, accounts
+  that have a `mail` are counted there but cannot be chosen, so `choice` is `none` although
+  `matched` is above 0. An e-mail lookup that falls back to the second query is counted twice.
 - `GET /metrics` serves them in the Prometheus text format.
 - When `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` is set they are also pushed over OTLP/HTTP, with
   the standard OpenTelemetry settings: `OTEL_EXPORTER_OTLP_METRICS_HEADERS`,

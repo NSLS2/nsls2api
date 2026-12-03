@@ -97,6 +97,10 @@ async def test_email_fallback_ignores_accounts_that_have_a_mail(make_graph):
     )
     client, _, _ = make_graph(users(), users(has_mail))
     assert await client.by_email("jd@bnl.local") is None
+    # the account is not eligible, but the counts still say that Graph returned it
+    assert sorted(selections(client)) == sorted(
+        [counted("email", "0", "0", "none"), counted("email", "1", "1", "none")]
+    )
 
 
 async def test_a_quote_in_the_value_is_escaped(make_graph):
@@ -475,3 +479,18 @@ async def test_the_counters_hold_no_identifier(make_graph):
     client, _, _ = make_graph(users(account()))
     await client.by_username("someone-private")
     assert "someone-private" not in client._metrics.render().decode()
+
+
+def test_eligible_accounts_are_chosen_from_but_all_of_them_are_counted():
+    returned = [
+        account(sam="a"),
+        account(sam="b", dn="CN=x,OU=Service,DC=bnl,DC=gov"),
+        cloud(),
+    ]
+    eligible = [returned[1]]
+    choice = choose_account(returned, "OU=CAM - Users", eligible)
+    assert (choice.how, choice.matched, choice.usable) == ("single", 3, 2)
+    assert choice.account is returned[1]
+    none = choose_account(returned, "OU=CAM - Users", [])
+    assert (none.how, none.matched, none.usable) == ("none", 3, 2)
+    assert none.account is None

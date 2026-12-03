@@ -110,18 +110,28 @@ class Choice:
     usable: int  # of those, the accounts that have an on-premises username
 
 
-def choose_account(users: list[dict[str, Any]], preferred_ou: str) -> Choice:
+def choose_account(
+    users: list[dict[str, Any]],
+    preferred_ou: str,
+    eligible: list[dict[str, Any]] | None = None,
+) -> Choice:
     """Pick the account to return from the matches.
 
     Only accounts with an on-premises username count (a cloud-only account has none).
     One such account is the answer. With several, take the one under the preferred OU.
     Several accounts that cannot be told apart are not guessed at: ``ambiguous``.
+
+    ``users`` is everything Graph returned, and ``matched`` and ``usable`` count it.
+    ``eligible``, when given, is the part of it that may be chosen from, so a rule that
+    leaves some accounts out does not hide that Graph returned them.
     """
-    candidates = [u for u in users if _text(u.get("onPremisesSamAccountName"))]
-    matched, usable = len(users), len(candidates)
+    pool = users if eligible is None else eligible
+    candidates = [u for u in pool if _text(u.get("onPremisesSamAccountName"))]
+    matched = len(users)
+    usable = sum(1 for u in users if _text(u.get("onPremisesSamAccountName")))
     if not candidates:
-        return Choice(None, "cloud_only" if users else "none", matched, usable)
-    if usable == 1:
+        return Choice(None, "cloud_only" if pool else "none", matched, usable)
+    if len(candidates) == 1:
         return Choice(candidates[0], "single", matched, usable)
     wanted = split_dn(preferred_ou)
     under_ou = [
@@ -215,10 +225,16 @@ class GraphClient:
         users = await self._users(
             f"onPremisesExtensionAttributes/extensionAttribute13 eq '{quoted}'"
         )
-        return self._pick([u for u in users if not _text(u.get("mail"))], "email")
+        eligible = [u for u in users if not _text(u.get("mail"))]
+        return self._pick(users, "email", eligible)
 
-    def _pick(self, users: list[dict[str, Any]], kind: str) -> User | None:
-        choice = choose_account(users, self._preferred_ou)
+    def _pick(
+        self,
+        users: list[dict[str, Any]],
+        kind: str,
+        eligible: list[dict[str, Any]] | None = None,
+    ) -> User | None:
+        choice = choose_account(users, self._preferred_ou, eligible)
         # Counted per Graph query, so an e-mail lookup that falls back to the second query
         # counts twice.
         self._metrics.selection(kind, choice.matched, choice.usable, choice.how)
