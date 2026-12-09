@@ -22,13 +22,13 @@ from nsls2api.infrastructure.config import get_settings
 from nsls2api.infrastructure.logging import logger
 from nsls2api.models.proposals import Proposal
 from nsls2api.services import proposal_service, user_lookup_service
+from nsls2api.services.helpers import httpx_client_wrapper
 
 # Some lookup messages name the person (for example BNL People's "not found"
-# warning), and HTTP client logs hold the request URL. Only counts are wanted here;
-# why a Graph lookup failed is in the graph_reason column instead.
+# warning). Only counts are wanted here; why a Graph lookup failed is in the
+# graph_reason column instead. The HTTP clients' own logs are kept at WARNING by
+# nsls2api.infrastructure.logging.
 logger.setLevel(logging.CRITICAL)
-for name in ("httpx", "httpcore"):
-    logging.getLogger(name).setLevel(logging.WARNING)
 
 
 class UnknownCycleError(Exception):
@@ -80,6 +80,9 @@ async def main() -> int:
 
     settings = get_settings()
     client = await mongodb_setup.init_connection(settings.mongodb_dsn)
+    # The shared HTTP client, as the API starts it: without it, BNL People lookups
+    # fall back to a client with no read timeout and can wait forever.
+    httpx_client_wrapper.start()
     try:
         proposals = await select_proposals(args)
         bnl_ids = [u.bnl_id for p in proposals for u in (p.users or []) if u.bnl_id]
@@ -87,6 +90,7 @@ async def main() -> int:
     except UnknownCycleError as error:
         parser.error(f"unknown cycle: {error}")
     finally:
+        await httpx_client_wrapper.stop()
         await client.close()
 
     total = sum(counts.values())

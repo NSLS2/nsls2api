@@ -99,6 +99,25 @@ async def test_failure_reason(monkeypatch, handler, reason):
 
 
 @pytest.mark.anyio
+async def test_no_identifier_in_any_log_with_root_logging_turned_up(
+    monkeypatch, caplog
+):
+    use_graph_service(monkeypatch, answer(200, {"username": "alice"}))
+
+    with caplog.at_level(logging.DEBUG):
+        await graph_lookup_service.get_username_by_id(LIFE_NUMBER)
+    assert all(LIFE_NUMBER not in r.getMessage() for r in caplog.records)
+
+    # The check above would catch a leak: without the pinned level, httpx logs
+    # the request line, and so the life number.
+    caplog.clear()
+    monkeypatch.setattr(logging.getLogger("httpx"), "level", logging.NOTSET)
+    with caplog.at_level(logging.DEBUG):
+        await graph_lookup_service.get_username_by_id(LIFE_NUMBER)
+    assert any(LIFE_NUMBER in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.anyio
 async def test_timeout_covers_a_slow_response(monkeypatch):
     monkeypatch.setattr(get_settings(), "graph_lookup_timeout", 0.05)
 
