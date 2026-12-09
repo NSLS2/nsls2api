@@ -5,7 +5,7 @@ number, and prints counts only: no life number, e-mail or username is printed,
 logged or kept, and nothing is written. Run it where the API runs, so that it
 reads the same settings and can reach the Graph lookup service's socket.
 
-    python scripts/compare_user_lookups.py --cycle 2026-3
+    python scripts/compare_user_lookups.py --cycle <cycle>
     python scripts/compare_user_lookups.py --recent 100
     python scripts/compare_user_lookups.py --proposal 123456 --proposal 234567
 """

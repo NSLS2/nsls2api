@@ -84,15 +84,7 @@ def fail_with(error: Exception):
 
 FAULTS = [
     pytest.param(answer(503, {"error": "lookup_failed", "reason": reason}), id=reason)
-    for reason in (
-        "token",
-        "graph_unreachable",
-        "graph_error",
-        "ambiguous",
-        "bad_response",
-        "too_many_results",
-        "internal",
-    )
+    for reason in sorted(graph_lookup_service.SERVICE_FAILURE_REASONS)
 ] + [
     pytest.param(answer(422, {"detail": "malformed"}), id="422"),
     pytest.param(answer(500, {"error": "boom"}), id="500"),

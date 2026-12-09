@@ -46,6 +46,7 @@ SERVICE_FAILURE_REASONS = frozenset(
         "token",
         "graph_unreachable",
         "graph_error",
+        "graph_throttled",
         "ambiguous",
         "bad_response",
         "too_many_results",

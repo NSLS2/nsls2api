@@ -1,5 +1,7 @@
+import ast
 import asyncio
 import logging
+from pathlib import Path
 
 import httpx
 import pytest
@@ -19,6 +21,46 @@ from nsls2api.tests.services.helpers import (
 FOUND = UsernameLookupStatus.FOUND
 NOT_FOUND = UsernameLookupStatus.NOT_FOUND
 FAILED = UsernameLookupStatus.FAILED
+
+SERVICE_SOURCE = (
+    Path(__file__).resolve().parents[4]
+    / "nsls2api-graph-lookup"
+    / "src"
+    / "nsls2api_graph_lookup"
+)
+
+
+def _strings_in_calls(path: Path, function: str, argument: int) -> set[str]:
+    """Every string that can reach argument `argument` of calls to `function`."""
+    found: set[str] = set()
+    for node in ast.walk(ast.parse(path.read_text())):
+        if (
+            isinstance(node, ast.Call)
+            and getattr(node.func, "id", None) == function
+            and len(node.args) > argument
+        ):
+            found |= {
+                n.value
+                for n in ast.walk(node.args[argument])
+                if isinstance(n, ast.Constant) and isinstance(n.value, str)
+            }
+    return found
+
+
+@pytest.mark.skipif(
+    not SERVICE_SOURCE.is_dir(), reason="the service's source is not here"
+)
+def test_reasons_match_what_the_service_can_send():
+    """The client passes on exactly the reasons the service's code can send.
+
+    A reason added to the service and not here would be reported as
+    unrecognized_reason, which hides why lookups fail.
+    """
+    service_reasons = _strings_in_calls(
+        SERVICE_SOURCE / "graph.py", "LookupFailed", 0
+    ) | _strings_in_calls(SERVICE_SOURCE / "app.py", "failed", 1)
+
+    assert service_reasons == graph_lookup_service.SERVICE_FAILURE_REASONS
 
 
 @pytest.mark.anyio
@@ -82,6 +124,10 @@ async def test_every_fault_is_failed_and_logs_no_identifier(
     ("handler", "reason"),
     [
         (answer(503, {"error": "lookup_failed", "reason": "ambiguous"}), "ambiguous"),
+        (
+            answer(503, {"error": "lookup_failed", "reason": "graph_throttled"}),
+            "graph_throttled",
+        ),
         (answer(503, {"error": "lookup_failed"}), "unknown"),
         (answer(422, {"detail": "malformed"}), "malformed_id"),
         (answer(500, {"error": "boom"}), "http_500"),
