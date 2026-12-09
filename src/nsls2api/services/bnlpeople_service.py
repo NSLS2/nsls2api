@@ -1,12 +1,15 @@
 
-from enum import Enum
-from typing import NamedTuple
 from urllib.parse import urlencode
 
 from pydantic import ValidationError
 
 from nsls2api.api.models.person_model import BNLPerson
 from nsls2api.infrastructure.logging import logger
+from nsls2api.models.user_lookup import (
+    UsernameLookupResult,
+    UsernameLookupStatus,
+    is_lookup_id,
+)
 from nsls2api.services.helpers import (
     _call_async_webservice_with_client,
     httpx_client_wrapper,
@@ -27,21 +30,6 @@ class AmbiguousPersonLookupError(Exception):
     """
 
     pass
-
-
-class UsernameLookupStatus(Enum):
-    FOUND = "found"
-    NOT_FOUND = "not_found"
-    FAILED = "failed"
-
-
-class UsernameLookupResult(NamedTuple):
-    status: UsernameLookupStatus
-    username: str | None = None
-
-
-def is_lookup_id(value: str | None) -> bool:
-    return value is not None and value.strip().casefold() not in {"", "tbd", "idk"}
 
 
 async def _call_bnlpeople_webservice(url: str):

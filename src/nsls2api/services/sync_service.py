@@ -17,15 +17,15 @@ from nsls2api.models.pass_models import (
 )
 from nsls2api.models.proposal_types import ProposalType
 from nsls2api.models.proposals import Proposal, SafetyForm, User
+from nsls2api.models.user_lookup import UsernameLookupStatus, is_lookup_id
 from nsls2api.services import (
     beamline_service,
-    bnlpeople_service,
     facility_service,
     n2sn_service,
     pass_service,
     proposal_service,
+    user_lookup_service,
 )
-from nsls2api.services.bnlpeople_service import UsernameLookupStatus, is_lookup_id
 
 
 def _stored_users_by_bnl_id(users: list[User] | None) -> dict[str, User]:
@@ -52,7 +52,7 @@ async def _username_for_sync(bnl_id: str | None, stored: User | None) -> str | N
     if not is_lookup_id(bnl_id):
         return None
 
-    result = await bnlpeople_service.get_username_by_id(bnl_id)
+    result = await user_lookup_service.get_username_by_id(bnl_id)
     if result.status == UsernameLookupStatus.FAILED:
         return stored.username if stored else None
     return result.username

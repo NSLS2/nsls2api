@@ -1,0 +1,149 @@
+"""Username lookups for the sync, from the source chosen by ``USER_LOOKUP_SOURCE``.
+
+``bnl_people`` (the default) asks BNL People; ``graph_lookup`` asks the Graph
+lookup service. There is no automatic fallback from one to the other. With
+``USER_LOOKUP_COMPARE`` set and BNL People in charge, the Graph lookup service is
+asked as well and the outcome is counted, but its answer is not used.
+"""
+
+import asyncio
+import collections
+from collections.abc import Iterable
+from typing import NamedTuple
+
+from prometheus_client import Counter
+
+from nsls2api.infrastructure.config import get_settings
+from nsls2api.infrastructure.logging import logger
+from nsls2api.models.user_lookup import (
+    UsernameLookupResult,
+    UsernameLookupStatus,
+    normalize_lookup_id,
+)
+from nsls2api.services import bnlpeople_service, graph_lookup_service
+
+COMPARISONS = Counter(
+    "nsls2api_user_lookup_comparisons",
+    "Username lookups answered by BNL People and the Graph lookup service, by outcome",
+    ["outcome", "graph_account"],
+)
+
+_FOUND = UsernameLookupStatus.FOUND
+_FAILED = UsernameLookupStatus.FAILED
+
+
+def comparison_outcome(
+    people: UsernameLookupResult, graph: UsernameLookupResult
+) -> str:
+    if people.status == _FAILED and graph.status == _FAILED:
+        return "both_failed"
+    if graph.status == _FAILED:
+        return "graph_failed"
+    if people.status == _FAILED:
+        return "people_failed"
+    if people.status == _FOUND and graph.status == _FOUND:
+        if people.username.casefold() == graph.username.casefold():
+            return "same"
+        return "different"
+    if graph.status == _FOUND:
+        return "graph_only"
+    if people.status == _FOUND:
+        return "people_only"
+    return "neither"
+
+
+def graph_account_state(graph: UsernameLookupResult) -> str:
+    """Whether the account Graph found is enabled: enabled, disabled, unknown or none."""
+    if graph.status != _FOUND:
+        return "none"
+    if graph.account_enabled is None:
+        return "unknown"
+    return "enabled" if graph.account_enabled else "disabled"
+
+
+def graph_failure_reason(graph: UsernameLookupResult) -> str:
+    """Why the Graph lookup failed ("unknown" if it does not say), or "" if it did not."""
+    if graph.status != _FAILED:
+        return ""
+    return graph.reason or "unknown"
+
+
+class Comparison(NamedTuple):
+    people: UsernameLookupResult
+    graph: UsernameLookupResult
+    outcome: str
+    graph_account: str
+    graph_reason: str
+
+
+async def compare_sources(bnl_id: str) -> Comparison:
+    """Ask both sources for one normalized ID. Nothing is counted or logged here."""
+    people, graph = await asyncio.gather(
+        bnlpeople_service.get_username_by_id(bnl_id),
+        graph_lookup_service.get_username_by_id(bnl_id),
+        return_exceptions=True,
+    )
+    if isinstance(people, BaseException):
+        raise people
+    if isinstance(graph, Exception):
+        graph = UsernameLookupResult(_FAILED, reason=type(graph).__name__)
+    elif isinstance(graph, BaseException):
+        # Cancellation and the like are not an answer about the person.
+        raise graph
+    return Comparison(
+        people,
+        graph,
+        comparison_outcome(people, graph),
+        graph_account_state(graph),
+        graph_failure_reason(graph),
+    )
+
+
+async def compare_many(
+    bnl_ids: Iterable[str | None], concurrency: int = 8
+) -> collections.Counter[tuple[str, str, str]]:
+    """Compare both sources for each distinct ID.
+
+    Counts (outcome, graph_account, graph_reason), once per person: IDs are
+    normalized as in a live lookup, and IDs that differ only in case are one
+    person, as when the sync matches stored users. For replaying stored proposals
+    when few syncs run; it keeps nothing else and writes nothing.
+    """
+    distinct: dict[str, str] = {}
+    for lookup_id in map(normalize_lookup_id, bnl_ids):
+        if lookup_id is not None:
+            distinct.setdefault(lookup_id.casefold(), lookup_id)
+    ids = sorted(distinct.values(), key=str.casefold)
+    semaphore = asyncio.Semaphore(concurrency)
+    counts: collections.Counter[tuple[str, str, str]] = collections.Counter()
+
+    async def one(bnl_id: str) -> None:
+        async with semaphore:
+            c = await compare_sources(bnl_id)
+        counts[(c.outcome, c.graph_account, c.graph_reason)] += 1
+
+    await asyncio.gather(*(one(i) for i in ids))
+    return counts
+
+
+async def get_username_by_id(bnl_id: str | None) -> UsernameLookupResult:
+    settings = get_settings()
+    lookup_id = normalize_lookup_id(bnl_id)
+
+    if settings.user_lookup_source == "graph_lookup":
+        return await graph_lookup_service.get_username_by_id(lookup_id)
+
+    if not settings.user_lookup_compare or lookup_id is None:
+        return await bnlpeople_service.get_username_by_id(lookup_id)
+
+    c = await compare_sources(lookup_id)
+    # The counter is per worker process, so a scrape sees only part of it. The log
+    # line, one per comparison and at INFO whatever the outcome, is the full count.
+    COMPARISONS.labels(outcome=c.outcome, graph_account=c.graph_account).inc()
+    message = (
+        f"User lookup comparison: outcome={c.outcome} graph_account={c.graph_account}"
+    )
+    if c.graph_reason:
+        message += f" graph_reason={c.graph_reason}"
+    logger.info(message)
+    return c.people

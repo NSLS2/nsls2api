@@ -124,6 +124,47 @@ unset for local development.
 Streams also carry `service_name="nsls2api"`, which is set in the code. The level is a field in each JSON line, not a
 label; Loki detects it, so query it with `{service_name="nsls2api"} | detected_level="error"`.
 
+### Username lookups
+
+During a proposal sync the API looks up each person's username by life number, from BNL People or from the
+Graph lookup service (`nsls2api-graph-lookup/`, which runs on the API host and answers over a unix socket).
+There is no automatic fallback between the two. A lookup that fails, from either source, keeps the stored
+username; only a "not found" answer can clear it.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `USER_LOOKUP_SOURCE` | `bnl_people` | `bnl_people` or `graph_lookup` |
+| `USER_LOOKUP_COMPARE` | `false` | With BNL People in charge, also ask the Graph lookup service and count and log the outcome (no identifiers); its answer is not used |
+| `GRAPH_LOOKUP_SOCKET` | `/run/nsls2api-graph-lookup/lookup.sock` | Socket of the Graph lookup service |
+| `GRAPH_LOOKUP_TIMEOUT` | `60` | Seconds for one whole lookup, including the wait for a free slot; a timeout is a failed lookup |
+| `GRAPH_LOOKUP_MAX_CONCURRENCY` | `8` | Lookups sent to the service at once, per process |
+
+Each comparison writes one INFO log line, whatever the outcome, with no identifiers:
+`User lookup comparison: outcome=<outcome> graph_account=<enabled|disabled|unknown|none>`, followed by
+` graph_reason=<reason>` when the Graph lookup failed (the service's reason, such as `ambiguous`, or the client's,
+such as `ConnectError` or `malformed_id`). **Count these lines to get the comparison results for lookups.** For
+example, in Loki:
+
+```logql
+sum by (outcome, graph_account) (count_over_time({service_name="nsls2api"} |= "User lookup comparison"
+  | regexp "outcome=(?P<outcome>\\w+) graph_account=(?P<graph_account>\\w+)" [24h]))
+```
+
+The Prometheus counter `nsls2api_user_lookup_comparisons_total` (same labels) is not a full count: the container
+runs several uvicorn workers without Prometheus multiprocess mode, so a `/metrics` scrape sees one worker's counter,
+which also starts again at zero when that worker restarts. Use it for trends only.
+
+The log lines count **lookups, not people**: a person on several proposals is counted once for each, and again at
+every sync. That suits questions such as how often a Graph lookup fails. To count **people**, for example how many
+would get a different username, use the script below. A sync of a whole cycle writes thousands of these lines, so
+check the expected volume before turning comparison on where syncs are frequent or large.
+
+To compare the two sources for stored proposals without waiting for syncs, run
+`python scripts/compare_user_lookups.py --cycle <name>` (or `--recent N`, `--proposal ID`) where the API runs. It
+asks both sources once for each person (IDs that differ only in case are one person), prints the counts, and writes
+and logs nothing else. Each comparison also asks BNL People, so use `--concurrency 4` or less when replaying more
+than one cycle.
+
 ### Code Style
 
 This project uses `ruff` to format the code - in order to run the formatter simply type:
