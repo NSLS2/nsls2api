@@ -38,6 +38,31 @@ def _get_semaphore() -> asyncio.Semaphore:
     return _semaphore
 
 
+# The reasons the service sends with a 503 (see nsls2api-graph-lookup/README.md).
+# Only these are passed on: the reason comes from the response, and anything else
+# could hold an identifier, which must not reach a log or a count.
+SERVICE_FAILURE_REASONS = frozenset(
+    {
+        "token",
+        "graph_unreachable",
+        "graph_error",
+        "ambiguous",
+        "bad_response",
+        "too_many_results",
+        "internal",
+    }
+)
+
+
+def _service_reason(body: dict) -> str:
+    reason = body.get("reason")
+    if reason is None:
+        return "unknown"
+    if isinstance(reason, str) and reason in SERVICE_FAILURE_REASONS:
+        return reason
+    return "unrecognized_reason"
+
+
 def _failed(kind: str, reason: str) -> UsernameLookupResult:
     logger.warning(f"Graph lookup failed: kind={kind} reason={reason}")
     return UsernameLookupResult(UsernameLookupStatus.FAILED, reason=reason)
@@ -66,7 +91,7 @@ def _result_from_response(kind: str, response: httpx.Response) -> UsernameLookup
         return UsernameLookupResult(UsernameLookupStatus.NOT_FOUND)
 
     if response.status_code == 503 and isinstance(body, dict):
-        return _failed(kind, str(body.get("reason", "unknown")))
+        return _failed(kind, _service_reason(body))
 
     if response.status_code == 422:
         logger.error(f"Graph lookup rejected a malformed identifier: kind={kind}")

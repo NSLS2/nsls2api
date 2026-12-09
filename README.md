@@ -142,8 +142,9 @@ username; only a "not found" answer can clear it.
 Each comparison writes one INFO log line, whatever the outcome, with no identifiers:
 `User lookup comparison: outcome=<outcome> graph_account=<enabled|disabled|unknown|none>`, followed by
 ` graph_reason=<reason>` when the Graph lookup failed (the service's reason, such as `ambiguous`, or the client's,
-such as `ConnectError` or `malformed_id`). **Count these lines to get the comparison results for lookups.** For
-example, in Loki:
+such as `ConnectError` or `malformed_id`). Only the reasons the service documents are passed on; any other value
+is reported as `unrecognized_reason`, so nothing from a response reaches the log. **Count these lines to get the
+comparison results for lookups.** For example, in Loki:
 
 ```logql
 sum by (outcome, graph_account) (count_over_time({service_name="nsls2api"} |= "User lookup comparison"

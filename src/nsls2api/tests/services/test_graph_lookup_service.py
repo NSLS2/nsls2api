@@ -99,6 +99,31 @@ async def test_failure_reason(monkeypatch, handler, reason):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "reason",
+    [
+        {"life_number": LIFE_NUMBER},
+        f"no account for {LIFE_NUMBER}",
+        [LIFE_NUMBER],
+        "rate_limited",
+        "",
+    ],
+)
+async def test_unexpected_503_reason_is_replaced_and_never_logged(
+    monkeypatch, caplog, reason
+):
+    use_graph_service(
+        monkeypatch, answer(503, {"error": "lookup_failed", "reason": reason})
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        result = await graph_lookup_service.get_username_by_id(LIFE_NUMBER)
+
+    assert result == UsernameLookupResult(FAILED, reason="unrecognized_reason")
+    assert all(LIFE_NUMBER not in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.anyio
 async def test_no_identifier_in_any_log_with_root_logging_turned_up(
     monkeypatch, caplog
 ):
