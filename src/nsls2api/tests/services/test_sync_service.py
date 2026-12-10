@@ -5,53 +5,22 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 import pytest
 
-from nsls2api.models.pass_models import PassExperimenter, PassPerson, PassProposal
-from nsls2api.models.proposals import Proposal, User
+from nsls2api.models.proposals import Proposal
+from nsls2api.models.user_lookup import UsernameLookupStatus
 from nsls2api.services import (
     bnlpeople_service,
     pass_service,
     proposal_service,
     sync_service,
 )
-from nsls2api.services.bnlpeople_service import UsernameLookupStatus
-
-PROPOSAL_ID = "999888"
-APP_LOGGER = "uvicorn.error.nsls2api"
-
-
-def pass_person(bnl_id: str | None, email: str) -> dict:
-    return {
-        "BNL_ID": bnl_id,
-        "Email": email,
-        "First_Name": "First",
-        "Last_Name": "Last",
-    }
-
-
-def stored_user(bnl_id: str | None, email: str, username: str | None) -> User:
-    return User(bnl_id=bnl_id, email=email, username=username)
-
-
-async def store_proposal(users: list[User]) -> None:
-    await Proposal(
-        proposal_id=PROPOSAL_ID,
-        data_session=f"pass-{PROPOSAL_ID}",
-        users=users,
-    ).insert()
-
-
-def mock_pass(monkeypatch, experimenters: list[dict], pi: dict | None) -> None:
-    proposal = PassProposal(
-        Proposal_ID=int(PROPOSAL_ID),
-        Proposal_Type_ID=123,
-        Title="Test proposal",
-        Experimenters=[PassExperimenter(**person) for person in experimenters],
-        PI=PassPerson(**pi) if pi else None,
-    )
-    monkeypatch.setattr(pass_service, "get_proposal", AsyncMock(return_value=proposal))
-    monkeypatch.setattr(
-        pass_service, "get_saf_from_proposal", AsyncMock(return_value=[])
-    )
+from nsls2api.tests.services.helpers import (
+    APP_LOGGER,
+    PROPOSAL_ID,
+    mock_pass,
+    pass_person,
+    store_proposal,
+    stored_user,
+)
 
 
 @pytest.mark.anyio

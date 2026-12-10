@@ -7,6 +7,12 @@ import nsls2api
 # Grab the uvicorn logger so we can generate logs to the application log
 logger = logging.getLogger(f"uvicorn.error.{nsls2api.__name__}")
 
+# The HTTP clients log each request line at INFO and below, and the URL can hold an
+# identifier (a life number) or a key (PASS has its key in the path). Keep them at
+# WARNING whatever the root logger's level, so turning up logging never shows these.
+for _http_logger in ("httpx", "httpcore"):
+    logging.getLogger(_http_logger).setLevel(logging.WARNING)
+
 REDACTED = "REDACTED"
 
 # A name=value pair, as found in a query string. The name is decoded before it

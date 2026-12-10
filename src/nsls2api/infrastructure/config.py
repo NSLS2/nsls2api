@@ -1,6 +1,7 @@
 import os
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, HttpUrl, MongoDsn, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -72,6 +73,18 @@ class Settings(BaseSettings):
     loki_push_secret: SecretStr = SecretStr("")
     loki_environment: str = ""
     loki_host: str = ""
+
+    # Username lookups during sync (see nsls2api.services.user_lookup_service)
+    user_lookup_source: Literal["bnl_people", "graph_lookup"] = "bnl_people"
+    user_lookup_compare: bool = False
+    # Longest wait for the Graph side of a comparison; BNL People decides the sync
+    # then, so a slow lookup service must not hold it up. A timeout is graph_failed.
+    user_lookup_compare_timeout: float = Field(default=10.0, gt=0)
+
+    # Graph lookup service client (see nsls2api.services.graph_lookup_service)
+    graph_lookup_socket: str = "/run/nsls2api-graph-lookup/lookup.sock"
+    graph_lookup_timeout: float = Field(default=60.0, gt=0)
+    graph_lookup_max_concurrency: int = Field(default=8, ge=1)
 
     model_config = SettingsConfigDict(
         env_file=str(Path(__file__).parent.parent / ".env"),
