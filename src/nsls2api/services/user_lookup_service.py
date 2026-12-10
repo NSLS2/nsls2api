@@ -42,8 +42,12 @@ def comparison_outcome(
     if people.status == _FAILED:
         return "people_failed"
     if people.status == _FOUND and graph.status == _FOUND:
-        if people.username.casefold() == graph.username.casefold():
+        if people.username == graph.username:
             return "same"
+        # The sync stores the username as given, so a difference in case alone
+        # would still change stored usernames after a switch of source.
+        if people.username.casefold() == graph.username.casefold():
+            return "same_except_case"
         return "different"
     if graph.status == _FOUND:
         return "graph_only"
@@ -77,15 +81,26 @@ class Comparison(NamedTuple):
 
 
 async def compare_sources(bnl_id: str) -> Comparison:
-    """Ask both sources for one normalized ID. Nothing is counted or logged here."""
+    """Ask both sources for one normalized ID. Nothing is counted or logged here.
+
+    The Graph side is limited to USER_LOOKUP_COMPARE_TIMEOUT, so a slow lookup
+    service delays a comparison by at most that; running out is graph_failed.
+    """
     people, graph = await asyncio.gather(
         bnlpeople_service.get_username_by_id(bnl_id),
-        graph_lookup_service.get_username_by_id(bnl_id),
+        asyncio.wait_for(
+            graph_lookup_service.get_username_by_id(bnl_id),
+            timeout=get_settings().user_lookup_compare_timeout,
+        ),
         return_exceptions=True,
     )
     if isinstance(people, BaseException):
         raise people
-    if isinstance(graph, Exception):
+    if isinstance(graph, TimeoutError):
+        # The client turns its own timeout into a FAILED result, so a TimeoutError
+        # here is the comparison's limit.
+        graph = UsernameLookupResult(_FAILED, reason="compare_timeout")
+    elif isinstance(graph, Exception):
         graph = UsernameLookupResult(_FAILED, reason=type(graph).__name__)
     elif isinstance(graph, BaseException):
         # Cancellation and the like are not an answer about the person.

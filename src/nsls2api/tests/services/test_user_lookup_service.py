@@ -2,6 +2,7 @@ import asyncio
 import logging
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from prometheus_client import REGISTRY
 
@@ -92,7 +93,8 @@ async def test_sync_from_graph_uses_its_answer(monkeypatch, handler, expected):
 @pytest.mark.parametrize(
     ("people", "graph", "outcome"),
     [
-        ((FOUND, "alice"), (FOUND, "Alice"), "same"),
+        ((FOUND, "alice"), (FOUND, "alice"), "same"),
+        ((FOUND, "alice"), (FOUND, "Alice"), "same_except_case"),
         ((FOUND, "alice"), (FOUND, "bob"), "different"),
         ((NOT_FOUND, None), (FOUND, "alice"), "graph_only"),
         ((FOUND, "alice"), (NOT_FOUND, None), "people_only"),
@@ -178,6 +180,31 @@ async def test_compare_many_counts_ids_that_differ_only_in_case_once(monkeypatch
     assert counts == {("same", "unknown", ""): 1}
     assert people.await_count == 1
     assert len(requests) == 1
+
+
+@pytest.mark.anyio
+async def test_comparison_does_not_wait_longer_than_its_own_timeout(monkeypatch):
+    monkeypatch.setattr(get_settings(), "user_lookup_compare_timeout", 0.05)
+    monkeypatch.setattr(
+        bnlpeople_service,
+        "get_username_by_id",
+        AsyncMock(return_value=UsernameLookupResult(FOUND, "alice")),
+    )
+
+    async def hung(request):
+        await asyncio.sleep(5)
+        return httpx.Response(200, json={"username": "alice"})
+
+    use_graph_service(monkeypatch, hung)
+
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    c = await user_lookup_service.compare_sources(LIFE_NUMBER)
+    elapsed = loop.time() - start
+
+    assert (c.outcome, c.graph_reason) == ("graph_failed", "compare_timeout")
+    assert c.people == UsernameLookupResult(FOUND, "alice")
+    assert elapsed < 1
 
 
 @pytest.mark.anyio

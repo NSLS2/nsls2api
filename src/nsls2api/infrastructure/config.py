@@ -77,6 +77,9 @@ class Settings(BaseSettings):
     # Username lookups during sync (see nsls2api.services.user_lookup_service)
     user_lookup_source: Literal["bnl_people", "graph_lookup"] = "bnl_people"
     user_lookup_compare: bool = False
+    # Longest wait for the Graph side of a comparison; BNL People decides the sync
+    # then, so a slow lookup service must not hold it up. A timeout is graph_failed.
+    user_lookup_compare_timeout: float = Field(default=10.0, gt=0)
 
     # Graph lookup service client (see nsls2api.services.graph_lookup_service)
     graph_lookup_socket: str = "/run/nsls2api-graph-lookup/lookup.sock"

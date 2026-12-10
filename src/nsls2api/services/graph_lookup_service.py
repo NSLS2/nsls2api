@@ -87,7 +87,8 @@ def _result_from_response(kind: str, response: httpx.Response) -> UsernameLookup
         return _failed(kind, "bad_response")
 
     # A 404 from anything other than the lookup itself (an unknown route, for
-    # example) is not an answer about the person.
+    # example) is not an answer about the person. The exact body is the service's
+    # error(404, "not_found") in nsls2api-graph-lookup/.../app.py: keep in step.
     if response.status_code == 404 and body == {"error": "not_found"}:
         return UsernameLookupResult(UsernameLookupStatus.NOT_FOUND)
 
