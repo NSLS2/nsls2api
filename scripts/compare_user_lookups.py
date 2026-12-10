@@ -95,9 +95,20 @@ async def main() -> int:
 
     total = sum(counts.values())
     print(f"proposals: {len(proposals)}  people compared: {total}")
-    print(f"{'outcome':<14} {'graph_account':<14} {'graph_reason':<20} {'count':>6}")
-    for (outcome, account, reason), count in sorted(counts.items()):
-        print(f"{outcome:<14} {account:<14} {reason or '-':<20} {count:>6}")
+    header = ("outcome", "graph_account", "graph_reason", "count")
+    rows = [
+        (outcome, account, reason or "-", str(count))
+        for (outcome, account, reason), count in sorted(counts.items())
+    ]
+    widths = [max(len(row[i]) for row in [header, *rows]) for i in range(4)]
+    for row in [header, *rows]:
+        print(
+            "  ".join(
+                cell.ljust(w) for cell, w in zip(row[:3], widths[:3], strict=True)
+            )
+            + "  "
+            + row[3].rjust(widths[3])
+        )
     return 0
 
 
