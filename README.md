@@ -127,8 +127,10 @@ text) but cannot be used to authenticate; they are what the log line
 set when the key was revoked before, so repeating the call is safe. A username
 and first eight that match no key return `404`. A value that is not exactly eight
 lowercase hexadecimal characters, such as a full key, returns `422` without
-repeating it. An admin cannot revoke the key that makes the request (`409`), so
-an admin cannot lock themselves out. There is no command line equivalent: the
+repeating it, and so does any other body that is not valid (a missing field, a
+wrong type, malformed JSON): the error names the field and the problem, never
+the value. An admin cannot revoke the key that makes the request (`409`: their
+own username and first eight), so an admin cannot lock themselves out. There is no command line equivalent: the
 command line has no command that issues a key.
 
 ### Logging to Loki

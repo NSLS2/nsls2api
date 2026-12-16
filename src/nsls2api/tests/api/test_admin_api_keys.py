@@ -30,6 +30,18 @@ async def revoke(username, first_eight_chars, key=None):
         )
 
 
+async def revoke_raw(content, key=None, content_type="application/json"):
+    headers = {"Content-Type": content_type}
+    if key:
+        headers["Authorization"] = key
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        return await client.post(
+            "/v1/admin/api-key/revoke", content=content, headers=headers
+        )
+
+
 async def is_valid(first_eight_chars: str) -> bool:
     return (await ApiKey.find_one(ApiKey.first_eight == first_eight_chars)).valid
 
@@ -117,6 +129,50 @@ async def test_a_full_key_is_refused_and_not_repeated(api_key, admin_api_key):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{{"first_eight": "{key}"}}',
+        '{{"username": ["{key}"], "first_eight": "00000000"}}',
+        '{{"username": "test_user", "first_eight": ["{key}"]}}',
+        '{{"username": "test_user", "first_eight": {{"x": "{key}"}}}}',
+        '{{"username": "{key}"}}',
+        '{{"username": "test_user", "first_eight": "{key}", "extra": "{key}"',
+        '["{key}"]',
+        '"{key}"',
+        "{key}",
+    ],
+)
+async def test_a_malformed_body_does_not_repeat_a_key(body, api_key, admin_api_key):
+    target = api_key["key"]
+
+    response = await revoke_raw(body.format(key=target), admin_api_key["key"])
+
+    assert response.status_code == 422
+    assert target not in response.text
+    assert first_eight(target) not in response.text
+    assert "input" not in response.text
+    assert await is_valid(first_eight(target))
+
+
+@pytest.mark.anyio
+async def test_the_validation_error_says_where_the_problem_is(admin_api_key):
+    response = await revoke_raw('{"first_eight": "00000000"}', admin_api_key["key"])
+
+    assert response.status_code == 422
+    errors = response.json()["detail"]
+    assert [error["loc"] for error in errors] == [["body", "username"]]
+    assert set(errors[0]) == {"loc", "msg", "type"}
+
+
+@pytest.mark.anyio
+async def test_a_bad_body_from_a_user_without_admin_rights_is_still_401(api_key):
+    response = await revoke_raw('{"first_eight": "x"}', api_key["key"])
+
+    assert response.status_code == 401
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("who", ["user", "none"])
 async def test_only_admins_revoke(who, api_key):
     response = await revoke(
@@ -136,6 +192,18 @@ async def test_an_admin_cannot_revoke_the_key_that_makes_the_request(admin_api_k
     response = await revoke("test_admin", first_eight(mine), mine)
 
     assert response.status_code == 409
+    assert await is_valid(first_eight(mine))
+
+
+@pytest.mark.anyio
+async def test_an_admins_own_first_eight_with_another_username_is_not_found(
+    api_key, admin_api_key
+):
+    mine = admin_api_key["key"]
+
+    response = await revoke("test_user", first_eight(mine), mine)
+
+    assert response.status_code == 404
     assert await is_valid(first_eight(mine))
 
 
