@@ -8,6 +8,7 @@ from fastapi import Depends, HTTPException, Request, Security, status
 from fastapi.security import APIKeyHeader, APIKeyQuery
 from passlib.handlers.argon2 import argon2 as crypto
 from pydantic_settings import BaseSettings
+from pymongo.errors import DuplicateKeyError
 
 from nsls2api.infrastructure.config import get_settings
 from nsls2api.infrastructure.logging import logger
@@ -15,6 +16,9 @@ from nsls2api.models.apikeys import ApiKey, ApiUser, ApiUserRole, ApiUserType
 
 TOKEN_BYTE_LENGTH = 32
 API_KEY_PREFIX = "nsls2-api-"
+# The first eight characters of a key after the prefix identify it and are unique
+# (a unique index). A new key that repeats them cannot be saved: try another one.
+KEY_GENERATION_ATTEMPTS = 5
 
 api_key_header = APIKeyHeader(name="Authorization", auto_error=False)
 api_key_query = APIKeyQuery(
@@ -63,26 +67,38 @@ async def generate_api_key(username: str, usertype=ApiUserType.user):
             user = ApiUser(username=username, type=usertype)
             await user.save(link_rule=WriteRules.WRITE)
 
-        # Actually generate the api key and add a readable prefix
-        generated_key = secrets.token_hex(TOKEN_BYTE_LENGTH + 4)
-        secret_key = f"{API_KEY_PREFIX}{generated_key}"
-
-        # Hash the key to store in the database
-        to_hash = hash_api_key(secret_key)
-
         prefix_length = len(API_KEY_PREFIX)
-
-        new_key = ApiKey(
-            user=user,
-            username=username,
-            first_eight=secret_key[prefix_length : prefix_length + 8],
-            hashed_key=to_hash,
-            expires_after=None,
-        )
-
         old_keys = await ApiKey.find(ApiKey.username == username).to_list()
 
-        await new_key.save(link_rule=WriteRules.WRITE)
+        for _ in range(KEY_GENERATION_ATTEMPTS):
+            # Actually generate the api key and add a readable prefix
+            generated_key = secrets.token_hex(TOKEN_BYTE_LENGTH + 4)
+            secret_key = f"{API_KEY_PREFIX}{generated_key}"
+
+            # Hash the key to store in the database
+            to_hash = hash_api_key(secret_key)
+
+            new_key = ApiKey(
+                user=user,
+                username=username,
+                first_eight=secret_key[prefix_length : prefix_length + 8],
+                hashed_key=to_hash,
+                expires_after=None,
+            )
+
+            try:
+                await new_key.save(link_rule=WriteRules.WRITE)
+                break
+            except DuplicateKeyError:
+                logger.warning(
+                    "A generated API key repeated the first eight characters of "
+                    "another key; generating a different one"
+                )
+        else:
+            raise RuntimeError(
+                f"Could not generate an API key with unused first eight characters "
+                f"in {KEY_GENERATION_ATTEMPTS} attempts"
+            )
 
         # Now that we have saved a new key for this user, we should invalidate any other keys
         for old_key in old_keys:
@@ -98,6 +114,33 @@ async def generate_api_key(username: str, usertype=ApiUserType.user):
     except Exception as e:
         logger.exception(e)
         raise
+
+
+async def revoke_api_key(username: str, first_eight: str, revoked_by: str) -> bool:
+    """
+    Invalidate one API key of a user, and nothing else.
+
+    :param username: The user the key belongs to.
+    :param first_eight: The first eight characters of the key after the prefix.
+    :param revoked_by: The admin who revokes it, for the log.
+    :return: True if the key was valid and is now revoked, False if it was already
+        revoked.
+    :raises LookupError: If this user has no key with these first eight characters.
+    """
+    key = await ApiKey.find_one(
+        ApiKey.first_eight == first_eight, ApiKey.username == username
+    )
+    if key is None:
+        raise LookupError(f"No API key {first_eight} for user {username}")
+
+    if not key.valid:
+        return False
+
+    key.valid = False
+    key.last_updated = datetime.datetime.now()
+    await key.save()
+    logger.info(f"Revoked API key {first_eight} of user {username} (by {revoked_by})")
+    return True
 
 
 async def set_user_role(username: str, role: ApiUserRole):

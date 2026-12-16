@@ -1,7 +1,11 @@
+import re
 from typing import Annotated
 
 import fastapi
-from fastapi import Depends, HTTPException, Query
+from fastapi import Depends, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from starlette.responses import Response
 
 from nsls2api.api.models.facility_model import FacilityName
@@ -13,7 +17,10 @@ from nsls2api.api.models.proposal_model import (
 )
 from nsls2api.infrastructure import config
 from nsls2api.infrastructure.security import (
+    API_KEY_PREFIX,
     generate_api_key,
+    get_api_key,
+    revoke_api_key,
     validate_admin_role,
 )
 from nsls2api.models.apikeys import (
@@ -21,12 +28,50 @@ from nsls2api.models.apikeys import (
     ApiUserResponseModel,
     ApiUserRole,
     ApiUserType,
+    RevokeApiKeyRequest,
+    RevokeApiKeyResponse,
 )
 from nsls2api.services import beamline_service, facility_service, proposal_service
 
 router = fastapi.APIRouter(
     dependencies=[Depends(validate_admin_role)], include_in_schema=True, tags=["admin"]
 )
+
+
+class NoEchoValidationRoute(APIRoute):
+    """A route whose request validation errors never repeat what was sent.
+
+    FastAPI's default 422 response includes each error's `input`: the body of a
+    request that is not valid is sent back as it came. On a route that takes a
+    part of an API key, a mistake could return a full key, so this keeps only
+    where the problem is, a message and the error type.
+    """
+
+    def get_route_handler(self):
+        original_handler = super().get_route_handler()
+
+        async def handler(request: Request):
+            try:
+                return await original_handler(request)
+            except RequestValidationError as error:
+                return JSONResponse(
+                    status_code=fastapi.status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    content={
+                        "detail": [
+                            {
+                                "loc": list(detail["loc"]),
+                                "msg": detail["msg"],
+                                "type": detail["type"],
+                            }
+                            for detail in error.errors()
+                        ]
+                    },
+                )
+
+        return handler
+
+
+revoke_router = fastapi.APIRouter(route_class=NoEchoValidationRoute)
 
 
 @router.get("/admin/settings")
@@ -61,6 +106,58 @@ async def generate_user_apikey(username: str, usertype: ApiUserType = ApiUserTyp
     :return: The generated API key.
     """
     return await generate_api_key(username, usertype=usertype)
+
+
+@revoke_router.post("/admin/api-key/revoke")
+async def revoke_user_apikey(
+    body: RevokeApiKeyRequest,
+    admin_user: Annotated[ApiUser, Depends(validate_admin_role)],
+    api_key: Annotated[str, Depends(get_api_key)],
+) -> RevokeApiKeyResponse:
+    """
+    Revoke one API key of a user, without issuing a new one.
+
+    The key is named by its owner and the first eight characters after the
+    `nsls2-api-` prefix (stored in plain text, and logged when a key is rotated).
+    Send the characters in the body, never a full key. Revoking a key that is
+    already revoked is not an error: the response says `already_revoked`. A body
+    that is not valid gets a 422 that names the problem and never repeats the
+    value. An admin cannot revoke the key that makes the request (409).
+
+    :param body: The username and the first eight characters of the key.
+    :return: The key that was revoked, and by whom.
+    """
+    if not re.fullmatch(r"[0-9a-f]{8}", body.first_eight):
+        # Fixed message: it must not repeat what was sent, which may be a full key.
+        raise HTTPException(
+            status_code=fastapi.status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="first_eight must be exactly 8 lowercase hexadecimal characters",
+        )
+
+    prefix_length = len(API_KEY_PREFIX)
+    own_first_eight = api_key[prefix_length : prefix_length + 8]
+    if body.first_eight == own_first_eight and body.username == admin_user.username:
+        raise HTTPException(
+            status_code=fastapi.status.HTTP_409_CONFLICT,
+            detail="An admin cannot revoke the key that makes this request",
+        )
+
+    try:
+        revoked = await revoke_api_key(
+            body.username, body.first_eight, revoked_by=admin_user.username
+        )
+    except LookupError:
+        raise HTTPException(
+            status_code=fastapi.status.HTTP_404_NOT_FOUND,
+            detail="No API key matches this username and first eight characters",
+        ) from None
+
+    return RevokeApiKeyResponse(
+        username=body.username,
+        first_eight=body.first_eight,
+        revoked_by=admin_user.username,
+        already_revoked=not revoked,
+    )
 
 
 @router.post("/admin/proposal/generate-test")
@@ -306,3 +403,7 @@ async def unlock(proposal_list: ProposalsToChangeList, response: Response):
     if unlocked_info.failed_proposals:
         response.status_code = fastapi.status.HTTP_422_UNPROCESSABLE_ENTITY
     return unlocked_info
+
+
+# After every route of revoke_router is defined: include_router copies them now.
+router.include_router(revoke_router)

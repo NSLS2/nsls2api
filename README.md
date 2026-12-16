@@ -106,6 +106,33 @@ to be a member. The old POST at the same path is deprecated, but remains
 available with its existing admin guard and behavior. Existing beamline Slack
 readers are unchanged.
 
+### API keys
+
+An admin issues a key with `POST /v1/admin/generate-api-key/{username}`. It
+invalidates every other key of that user, so issuing a new key also revokes the
+old one. Send a key as the raw `Authorization` header value, without a `Bearer`
+prefix; never in the URL or a request body, where it ends up in logs.
+
+To revoke a key without issuing a new one, an admin sends
+`POST /v1/admin/api-key/revoke` with a JSON body naming the owner and the first
+eight characters of the key after the `nsls2-api-` prefix:
+
+```json
+{"username": "someone", "first_eight": "0123abcd"}
+```
+
+Those eight characters identify the key (they are unique and stored in plain
+text) but cannot be used to authenticate; they are what the log line
+`Invalidating old key ...` shows. The response is `200` with `already_revoked`
+set when the key was revoked before, so repeating the call is safe. A username
+and first eight that match no key return `404`. A value that is not exactly eight
+lowercase hexadecimal characters, such as a full key, returns `422` without
+repeating it, and so does any other body that is not valid (a missing field, a
+wrong type, malformed JSON): the error names the field and the problem, never
+the value. An admin cannot revoke the key that makes the request (`409`: their
+own username and first eight), so an admin cannot lock themselves out. There is no command line equivalent: the
+command line has no command that issues a key.
+
 ### Logging to Loki
 
 When started with `uvicorn_log_config.yml` (as the container is), application (`uvicorn.error`) logs can also be pushed to

@@ -29,6 +29,20 @@ class ApiUserResponseModel(pydantic.BaseModel):
     last_updated: datetime.datetime
 
 
+class RevokeApiKeyRequest(pydantic.BaseModel):
+    # first_eight is checked by the route, not here, so that a validation error
+    # cannot echo a full key back (the error response repeats the input).
+    username: str
+    first_eight: str
+
+
+class RevokeApiKeyResponse(pydantic.BaseModel):
+    username: str
+    first_eight: str
+    revoked_by: str
+    already_revoked: bool
+
+
 class ApiUser(beanie.Document):
     id: UUID = Field(default_factory=uuid4)
     username: str
