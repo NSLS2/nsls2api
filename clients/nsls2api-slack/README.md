@@ -50,6 +50,24 @@ Required bot scopes: `groups:write`, `groups:read`, `users:read`, and
 `users:read.email`. Reinstall the app after adding scopes. Permissions alone
 do not make a different bot a member of existing private channels.
 
+## Slack app
+
+`slack/nsls2-proposal-channels-app.yaml` is a manifest for a Slack app with
+just these scopes. It holds only the app's name and scopes, so it is safe to
+keep in this public repository. To create the app:
+
+1. Go to <https://api.slack.com/apps>, choose **Create New App**, then
+   **From an app manifest**, pick the workspace and paste the manifest.
+2. Install the app to the workspace (a workspace admin may have to approve it).
+3. Copy the **Bot User OAuth Token** (`xoxb-...`) from **OAuth & Permissions**
+   straight into the credential store of the job that runs the client, as
+   `SLACK_BOT_TOKEN`. Never put it, or the app's client or signing secret, in
+   git, a ticket or a chat message.
+
+The bot can only manage private channels it is a member of. It is a member of
+every channel it creates. To have it maintain a channel that someone else
+created, invite the bot to that channel first.
+
 ## Safety and failure behavior
 
 - Stored IDs are never replaced. Inaccessible, public or archived channels
