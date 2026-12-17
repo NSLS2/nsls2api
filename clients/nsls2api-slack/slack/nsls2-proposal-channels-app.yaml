@@ -1,0 +1,33 @@
+# Slack app manifest for the nsls2api-slack client.
+#
+# Safe to keep in a public repository: it holds only the app's name and the
+# scopes it asks for. The bot token (xoxb-...), the client secret and the
+# signing secret are created when the app is installed. Keep them out of git
+# and put the bot token in the credential store of the job that runs the client.
+display_information:
+  name: NSLS-II Proposal Channels
+  description: Creates and maintains private Slack channels for NSLS-II proposals.
+
+features:
+  bot_user:
+    display_name: NSLS-II Proposal Channels
+    always_online: false
+
+oauth_config:
+  scopes:
+    bot:
+      # Find and read the private channels the bot is a member of
+      # (conversations.list, conversations.info, conversations.members).
+      - groups:read
+      # Create private channels, set their topic and invite members
+      # (conversations.create, conversations.setTopic, conversations.invite).
+      - groups:write
+      # Look up a member by the e-mail address on the proposal
+      # (users.lookupByEmail). users:read.email goes with users:read.
+      - users:read
+      - users:read.email
+
+settings:
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false
