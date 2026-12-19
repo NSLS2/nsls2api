@@ -22,9 +22,6 @@ class Settings(BaseSettings):
     authority_url: str = "https://login.microsoftonline.com"
     graph_url: str = "https://graph.microsoft.com/v1.0"
 
-    # When several accounts share an identifier, prefer the one under this OU.
-    preferred_ou: str = "OU=CAM - Users"
-
     request_timeout: float = Field(default=10.0, gt=0)
     max_retries: int = Field(default=2, ge=0, le=5)
     max_retry_wait: float = Field(default=30.0, gt=0)

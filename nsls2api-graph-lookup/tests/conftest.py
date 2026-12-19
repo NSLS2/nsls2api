@@ -111,6 +111,7 @@ def account(
         "givenName": "Jane",
         "surname": "Doe",
         "accountEnabled": True,
+        "employeeType": "1",
     }
     return item | extra
 
