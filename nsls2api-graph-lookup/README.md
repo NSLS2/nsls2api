@@ -34,7 +34,11 @@ Graph can return more than one account for a life number: the AD account and, fo
 example, a cloud-only account. Only accounts with an on-premises username count. If one is
 left, it is the answer. If several are left, the one whose
 `onPremisesDistinguishedName` is under `OU=CAM - Users` (`GRAPH_LOOKUP_PREFERRED_OU`) is
-chosen. If that does not leave exactly one, the lookup fails with reason `ambiguous`.
+chosen. If several are under that OU, as when a person's own account sits next to secondary
+or test accounts that carry the same number, the one that has a type of person
+(`extensionAttribute11`: `Employee`, `Other Guest`, ...) is chosen, when exactly one has.
+Otherwise the lookup fails with reason `ambiguous`. The account's own type is used, never a
+username stored elsewhere: the service is given only the identifier.
 
 An account in the answer that has no `onPremisesSamAccountName` field, or one that is not text or
 null, makes the lookup fail with reason `bad_response`: the service selects the field, so Graph
@@ -92,13 +96,13 @@ Four counters, defined once with OpenTelemetry and exposed two ways:
 | `graph_lookup_lookups_total` | `kind` (`life_number`, `username`, `email`), `result` (`found`, `not_found`, `failed`) |
 | `graph_lookup_graph_requests_total` | `outcome` (`ok`, `unauthorized`, `throttled`, `error`, `unreachable`) |
 | `graph_lookup_failures_total` | `reason` |
-| `graph_lookup_selections_total` | `kind`, `matched` and `usable` (`0`, `1`, `2`, `3+`), `choice` (`none`, `cloud_only`, `single`, `preferred_ou`, `ambiguous`) |
+| `graph_lookup_selections_total` | `kind`, `matched` and `usable` (`0`, `1`, `2`, `3+`), `choice` (`none`, `cloud_only`, `single`, `preferred_ou`, `type_of_person`, `ambiguous`) |
 
 - `graph_lookup_selections_total` counts each Graph query by how many accounts matched
   (`matched`), how many of those had an on-premises username (`usable`) and how one was chosen
   (`choice`): `none` (no account), `cloud_only` (accounts, none with a username), `single`,
-  `preferred_ou` (several, one under the preferred OU) or `ambiguous` (several that cannot be
-  told apart). It shows how often an identifier has more than one account and how the service
+  `preferred_ou` (several, one under the preferred OU), `type_of_person` (several under the
+  preferred OU, one with a type of person) or `ambiguous` (several that cannot be told apart). It shows how often an identifier has more than one account and how the service
   resolved it. `matched` and `usable` count what Graph returned; in the e-mail fallback, accounts
   that have a `mail` are counted there but cannot be chosen, so `choice` is `none` although
   `matched` is above 0. An e-mail lookup that falls back to the second query is counted twice.

@@ -51,9 +51,18 @@ def _text(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def _extension13(obj: dict[str, Any]) -> str:
+def _extension(obj: dict[str, Any], name: str) -> str:
     ext = obj.get("onPremisesExtensionAttributes")
-    return _text(ext.get("extensionAttribute13")) if isinstance(ext, dict) else ""
+    return _text(ext.get(name)) if isinstance(ext, dict) else ""
+
+
+def _extension13(obj: dict[str, Any]) -> str:
+    return _extension(obj, "extensionAttribute13")
+
+
+def _person_type(obj: dict[str, Any]) -> str:
+    """The type of person (Employee, Other Guest, ...), which BNL keeps in extensionAttribute11."""
+    return _extension(obj, "extensionAttribute11")
 
 
 _HEX_PAIR = re.compile(r"[0-9A-Fa-f]{2}")
@@ -104,7 +113,8 @@ class Choice:
     account: dict[str, Any] | None
     # none (Graph returned no account), cloud_only (accounts, none with an on-premises
     # username), single (one usable account), preferred_ou (several usable accounts, one
-    # under the preferred OU) or ambiguous (several, and they cannot be told apart).
+    # under the preferred OU), type_of_person (several under the preferred OU, one of them
+    # with a type of person) or ambiguous (several, and they cannot be told apart).
     how: str
     matched: int  # accounts Graph returned
     usable: int  # of those, the accounts that have an on-premises username
@@ -119,6 +129,8 @@ def choose_account(
 
     Only accounts with an on-premises username count (a cloud-only account has none).
     One such account is the answer. With several, take the one under the preferred OU.
+    If several are under it (a person's own account next to secondary or test accounts that
+    carry the same number), take the one that has a type of person, when exactly one has.
     Several accounts that cannot be told apart are not guessed at: ``ambiguous``.
 
     ``users`` is everything Graph returned, and ``matched`` and ``usable`` count it.
@@ -141,6 +153,9 @@ def choose_account(
     ]
     if len(under_ou) == 1:
         return Choice(under_ou[0], "preferred_ou", matched, usable)
+    typed = [u for u in under_ou if _person_type(u)]
+    if len(typed) == 1:
+        return Choice(typed[0], "type_of_person", matched, usable)
     return Choice(None, "ambiguous", matched, usable)
 
 

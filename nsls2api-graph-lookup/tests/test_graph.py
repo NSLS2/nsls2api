@@ -60,6 +60,67 @@ async def test_accounts_that_cannot_be_told_apart_are_a_failure(make_graph):
     assert caught.value.reason == "ambiguous"
 
 
+def typed(person_type: str | None = "Employee", **extra):
+    return account(
+        onPremisesExtensionAttributes={"extensionAttribute11": person_type}, **extra
+    )
+
+
+async def test_the_one_account_with_a_type_of_person_wins_among_several_under_the_ou(
+    make_graph,
+):
+    own = typed(sam="jdoe")
+    secondary = [account(sam="jdoe2"), account(sam="jdoe3")]
+    client, _, _ = make_graph(users(*secondary, own))
+    assert (await client.by_life_number("12345")).username == "jdoe"
+
+
+async def test_a_person_with_test_accounts_resolves_to_the_account_with_a_type(
+    make_graph,
+):
+    tests = [account(sam=f"tester{n}") for n in range(1, 7)]
+    client, _, _ = make_graph(users(*tests, typed(sam="jdoe")))
+    assert (await client.by_life_number("12345")).username == "jdoe"
+
+
+@pytest.mark.parametrize(
+    "accounts",
+    [
+        pytest.param(lambda: [account(sam="a"), account(sam="b")], id="none-typed"),
+        pytest.param(
+            lambda: [typed(sam="a"), typed("Other Guest", sam="b")], id="two-typed"
+        ),
+        pytest.param(
+            lambda: [typed("  ", sam="a"), account(sam="b")], id="blank-is-not-typed"
+        ),
+        pytest.param(
+            lambda: [typed(None, sam="a"), account(sam="b")], id="null-is-not-typed"
+        ),
+    ],
+)
+async def test_several_under_the_ou_without_exactly_one_type_stay_a_failure(
+    make_graph, accounts
+):
+    client, _, _ = make_graph(users(*accounts()))
+    with pytest.raises(LookupFailed) as caught:
+        await client.by_life_number("12345")
+    assert caught.value.reason == "ambiguous"
+
+
+async def test_a_type_outside_the_preferred_ou_does_not_decide(make_graph):
+    outside = typed(sam="jdoe-svc", dn="CN=Jane Doe,OU=Service,DC=bnl,DC=gov")
+    client, _, _ = make_graph(users(account(sam="a"), account(sam="b"), outside))
+    with pytest.raises(LookupFailed) as caught:
+        await client.by_life_number("12345")
+    assert caught.value.reason == "ambiguous"
+
+
+async def test_one_account_under_the_ou_still_wins_without_a_type(make_graph):
+    outside = typed(sam="jdoe-svc", dn="CN=Jane Doe,OU=Service,DC=bnl,DC=gov")
+    client, _, _ = make_graph(users(account(sam="jdoe"), outside))
+    assert (await client.by_life_number("12345")).username == "jdoe"
+
+
 def test_ou_match_is_a_whole_rdn():
     near = account(sam="a", dn="CN=X,OU=CAM - Users Extra,DC=bnl,DC=gov")
     exact = account(sam="b", dn=f"CN=X,{OU}")
@@ -405,6 +466,13 @@ def cloud(**extra):
             2,
             2,
         ),
+        (
+            [account(sam="a"), account(sam="b"), typed(sam="c"), cloud()],
+            "type_of_person",
+            4,
+            3,
+        ),
+        ([typed(sam="a"), typed(sam="b")], "ambiguous", 2, 2),
     ],
 )
 def test_choose_account_says_how_the_matches_were_resolved(users, how, matched, usable):
@@ -450,6 +518,12 @@ async def test_each_query_counts_how_many_accounts_matched_and_how_one_was_chose
             counted("life_number", "0", "0", "none"),
         ]
     )
+
+
+async def test_a_lookup_settled_by_the_type_of_person_is_counted_as_such(make_graph):
+    client, _, _ = make_graph(users(account(sam="a"), account(sam="b"), typed()))
+    assert (await client.by_life_number("12345")).username == "jdoe"
+    assert selections(client) == [counted("life_number", "3+", "3+", "type_of_person")]
 
 
 async def test_an_ambiguous_lookup_is_counted_before_it_fails(make_graph):
