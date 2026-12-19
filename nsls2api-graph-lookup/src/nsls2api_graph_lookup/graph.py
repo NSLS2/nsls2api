@@ -60,10 +60,6 @@ def _extension13(obj: dict[str, Any]) -> str:
 PERSONAL_ACCOUNT = "1"
 
 
-# Choices that are not an answer: the lookup fails with the choice as its reason.
-FAILED_CHOICES = {"ambiguous", "no_personal_account"}
-
-
 @dataclass(frozen=True)
 class Choice:
     """How one query's matches were resolved, for the answer and for the metrics."""
@@ -111,11 +107,22 @@ def choose_account(
     )
 
 
+def raise_if_failed(choice: Choice) -> None:
+    """Fail the lookup when the matches gave no answer.
+
+    The reasons are written out here, not taken from the choice, so that the client's list
+    of reasons can be checked against them (see its test).
+    """
+    if choice.how == "ambiguous":
+        raise LookupFailed("ambiguous")
+    if choice.how == "no_personal_account":
+        raise LookupFailed("no_personal_account")
+
+
 def select_account(users: list[dict[str, Any]]) -> dict[str, Any] | None:
     """The account to return, None if there is none, or LookupFailed if it cannot be chosen."""
     choice = choose_account(users)
-    if choice.how in FAILED_CHOICES:
-        raise LookupFailed(choice.how)
+    raise_if_failed(choice)
     return choice.account
 
 
@@ -201,8 +208,7 @@ class GraphClient:
         # Counted per Graph query, so an e-mail lookup that falls back to the second query
         # counts twice.
         self._metrics.selection(kind, choice.matched, choice.usable, choice.how)
-        if choice.how in FAILED_CHOICES:
-            raise LookupFailed(choice.how)
+        raise_if_failed(choice)
         return to_user(choice.account) if choice.account is not None else None
 
     def _wait_for(self, response: httpx2.Response, attempt: int) -> float:

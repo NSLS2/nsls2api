@@ -48,6 +48,7 @@ SERVICE_FAILURE_REASONS = frozenset(
         "graph_error",
         "graph_throttled",
         "ambiguous",
+        "no_personal_account",
         "bad_response",
         "too_many_results",
         "internal",
