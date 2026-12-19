@@ -7,7 +7,6 @@ as "not found" could incorrectly empty the proposal groups.
 
 import asyncio
 import logging
-import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -23,7 +22,7 @@ log = logging.getLogger(__name__)
 
 SELECT = (
     "id,employeeId,onPremisesSamAccountName,onPremisesDistinguishedName,mail,"
-    "displayName,givenName,surname,accountEnabled,onPremisesExtensionAttributes"
+    "displayName,givenName,surname,accountEnabled,employeeType,onPremisesExtensionAttributes"
 )
 MAX_BACKOFF = 5.0
 SAM_ACCOUNT_NAME = "onPremisesSamAccountName"
@@ -56,45 +55,9 @@ def _extension13(obj: dict[str, Any]) -> str:
     return _text(ext.get("extensionAttribute13")) if isinstance(ext, dict) else ""
 
 
-_HEX_PAIR = re.compile(r"[0-9A-Fa-f]{2}")
-
-
-def split_dn(dn: str) -> list[str]:
-    """The components of a distinguished name (RFC 4514), escapes resolved and case folded.
-
-    A comma that is escaped (``\\,`` or ``\\2C``) is part of a value, not a separator, so
-    ``CN=Jane\\,OU=CAM - Users,OU=Service`` is two components, and neither is the OU
-    ``CAM - Users``. Spaces around a component are ignored.
-    """
-    components: list[str] = []
-    current: list[str] = []
-    i = 0
-    while i < len(dn):
-        char = dn[i]
-        if char == "\\" and i + 1 < len(dn):
-            pair = dn[i + 1 : i + 3]
-            if _HEX_PAIR.fullmatch(pair):
-                current.append(chr(int(pair, 16)))
-                i += 3
-            else:
-                current.append(dn[i + 1])
-                i += 2
-            continue
-        if char == ",":
-            components.append("".join(current))
-            current = []
-        else:
-            current.append(char)
-        i += 1
-    components.append("".join(current))
-    return [part.strip().casefold() for part in components if part.strip()]
-
-
-def is_under(dn: list[str], ou: list[str]) -> bool:
-    """Whether the components of ``ou`` appear in ``dn``, next to each other and in order."""
-    if not ou:
-        return False
-    return any(dn[i : i + len(ou)] == ou for i in range(len(dn) - len(ou) + 1))
+# The AD account type, which Graph returns only when it is selected: "1" is the personal
+# account that ITD issues, and "2", "4", "5" and "6" are admin, service and other accounts.
+PERSONAL_ACCOUNT = "1"
 
 
 @dataclass(frozen=True)
@@ -103,8 +66,9 @@ class Choice:
 
     account: dict[str, Any] | None
     # none (Graph returned no account), cloud_only (accounts, none with an on-premises
-    # username), single (one usable account), preferred_ou (several usable accounts, one
-    # under the preferred OU) or ambiguous (several, and they cannot be told apart).
+    # username), account_type (exactly one usable account is a personal account),
+    # ambiguous (several are) or no_personal_account (accounts with a username, none of
+    # them personal). The last two are failures.
     how: str
     matched: int  # accounts Graph returned
     usable: int  # of those, the accounts that have an on-premises username
@@ -112,14 +76,16 @@ class Choice:
 
 def choose_account(
     users: list[dict[str, Any]],
-    preferred_ou: str,
     eligible: list[dict[str, Any]] | None = None,
 ) -> Choice:
     """Pick the account to return from the matches.
 
     Only accounts with an on-premises username count (a cloud-only account has none).
-    One such account is the answer. With several, take the one under the preferred OU.
-    Several accounts that cannot be told apart are not guessed at: ``ambiguous``.
+    Of those, the answer is the personal account: the one whose ``employeeType`` is "1".
+    Several personal accounts are not guessed at (``ambiguous``). Accounts that have a
+    username but none that is personal (a service or admin account on its own, or an
+    account Entra has no type for) are ``no_personal_account``: a failure, never "not
+    found", so a gap in Entra cannot remove a person.
 
     ``users`` is everything Graph returned, and ``matched`` and ``usable`` count it.
     ``eligible``, when given, is the part of it that may be chosen from, so a rule that
@@ -131,26 +97,32 @@ def choose_account(
     usable = sum(1 for u in users if _text(u.get("onPremisesSamAccountName")))
     if not candidates:
         return Choice(None, "cloud_only" if pool else "none", matched, usable)
-    if len(candidates) == 1:
-        return Choice(candidates[0], "single", matched, usable)
-    wanted = split_dn(preferred_ou)
-    under_ou = [
-        u
-        for u in candidates
-        if is_under(split_dn(_text(u.get("onPremisesDistinguishedName"))), wanted)
+    personal = [
+        u for u in candidates if _text(u.get("employeeType")) == PERSONAL_ACCOUNT
     ]
-    if len(under_ou) == 1:
-        return Choice(under_ou[0], "preferred_ou", matched, usable)
-    return Choice(None, "ambiguous", matched, usable)
+    if len(personal) == 1:
+        return Choice(personal[0], "account_type", matched, usable)
+    return Choice(
+        None, "ambiguous" if personal else "no_personal_account", matched, usable
+    )
 
 
-def select_account(
-    users: list[dict[str, Any]], preferred_ou: str
-) -> dict[str, Any] | None:
-    """The account to return, None if there is none, or LookupFailed if it is ambiguous."""
-    choice = choose_account(users, preferred_ou)
+def raise_if_failed(choice: Choice) -> None:
+    """Fail the lookup when the matches gave no answer.
+
+    The reasons are written out here, not taken from the choice, so that the client's list
+    of reasons can be checked against them (see its test).
+    """
     if choice.how == "ambiguous":
         raise LookupFailed("ambiguous")
+    if choice.how == "no_personal_account":
+        raise LookupFailed("no_personal_account")
+
+
+def select_account(users: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The account to return, None if there is none, or LookupFailed if it cannot be chosen."""
+    choice = choose_account(users)
+    raise_if_failed(choice)
     return choice.account
 
 
@@ -175,7 +147,6 @@ class GraphClient:
         tokens: TokenProvider,
         *,
         graph_url: str = "https://graph.microsoft.com/v1.0",
-        preferred_ou: str = "OU=CAM - Users",
         timeout: float = 10.0,
         max_retries: int = 2,
         max_retry_wait: float = 30.0,
@@ -186,7 +157,6 @@ class GraphClient:
         self._http = http
         self._tokens = tokens
         self._graph_url = graph_url.rstrip("/")
-        self._preferred_ou = preferred_ou
         self._timeout = timeout
         self._max_retries = max_retries
         self._max_retry_wait = max_retry_wait
@@ -234,12 +204,11 @@ class GraphClient:
         kind: str,
         eligible: list[dict[str, Any]] | None = None,
     ) -> User | None:
-        choice = choose_account(users, self._preferred_ou, eligible)
+        choice = choose_account(users, eligible)
         # Counted per Graph query, so an e-mail lookup that falls back to the second query
         # counts twice.
         self._metrics.selection(kind, choice.matched, choice.usable, choice.how)
-        if choice.how == "ambiguous":
-            raise LookupFailed("ambiguous")
+        raise_if_failed(choice)
         return to_user(choice.account) if choice.account is not None else None
 
     def _wait_for(self, response: httpx2.Response, attempt: int) -> float:
@@ -279,7 +248,7 @@ class GraphClient:
         """All matching accounts, from every page, before any is chosen.
 
         Choosing from the first page alone could report "not found" because that page held
-        only cloud accounts, or miss that two accounts under the preferred OU exist.
+        only cloud accounts, or miss that two personal accounts exist.
         """
         users: list[dict[str, Any]] = []
         url, page_params = f"{self._graph_url}/users", params

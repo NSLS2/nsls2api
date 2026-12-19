@@ -61,7 +61,6 @@ def build_graph_client(settings: Settings, metrics: Metrics) -> GraphClient:
         http,
         tokens,
         graph_url=settings.graph_url,
-        preferred_ou=settings.preferred_ou,
         timeout=settings.request_timeout,
         max_retries=settings.max_retries,
         max_retry_wait=settings.max_retry_wait,
