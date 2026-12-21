@@ -19,7 +19,7 @@ It replaces the calls nsls2api makes to the BNL People API for usernames.
 | --- | --- |
 | 200 | Found. The body has `username` and, when Graph has them, `life_number`, `email`, `display_name`, `first_name`, `last_name` and `account_enabled`. |
 | 404 | Graph answered, and no account matches. Only this status means "not found". |
-| 503 | No usable answer: no token, Graph unreachable, throttled, an error, an unexpected body, an unexpected error, or several accounts that cannot be told apart. The body is `{"error": "lookup_failed", "reason": "..."}`. |
+| 503 | No usable answer: no token, Graph unreachable, throttled, an error, an unexpected body, an unexpected error, or accounts that cannot be chosen from (several personal accounts, or none). The body is `{"error": "lookup_failed", "reason": "..."}`. |
 | 422 | The identifier is malformed. No request is made to Graph. |
 
 **A caller must treat 503 as "unknown" and keep what it has stored.** It must never read it
@@ -30,11 +30,15 @@ obtained, and nothing more), `GET /metrics` (Prometheus) and `GET /openapi.json`
 
 ### Several accounts for one identifier
 
-Graph can return more than one account for a life number: the AD account and, for
-example, a cloud-only account. Only accounts with an on-premises username count. If one is
-left, it is the answer. If several are left, the one whose
-`onPremisesDistinguishedName` is under `OU=CAM - Users` (`GRAPH_LOOKUP_PREFERRED_OU`) is
-chosen. If that does not leave exactly one, the lookup fails with reason `ambiguous`.
+Graph can return more than one account for a life number: the person's own account, admin,
+service or test accounts that carry the same number, and a cloud-only account. Only accounts
+with an on-premises username count. Of those, the answer is the personal account, the one whose
+`employeeType` is `1` (the AD account type: `2`, `4`, `5` and `6` are admin, service and other
+accounts). Several personal accounts fail with reason `ambiguous`. Accounts with a username but
+none that is personal (a service or admin account on its own, or an account that has no
+`employeeType` in Entra) fail with reason `no_personal_account`, never as "not found", so a gap
+in Entra cannot remove a person from the proposal groups. The rule is the same for lookups by
+life number, username and e-mail, so a service account looked up by its own username fails.
 
 An account in the answer that has no `onPremisesSamAccountName` field, or one that is not text or
 null, makes the lookup fail with reason `bad_response`: the service selects the field, so Graph
@@ -55,7 +59,6 @@ Environment variables, set by the systemd unit.
 | `GRAPH_LOOKUP_KEY_FILE` | required | PEM private key of the app. May also hold the certificate. |
 | `GRAPH_LOOKUP_CERTIFICATE_FILE` | required | Public certificate: base64 DER (as in NSLS2/bicep) or PEM. Must match the key. |
 | `GRAPH_LOOKUP_CA_BUNDLE` | system trust store | CA bundle for Entra and Graph, when the system trust store is not enough. |
-| `GRAPH_LOOKUP_PREFERRED_OU` | `OU=CAM - Users` | See above. |
 | `GRAPH_LOOKUP_REQUEST_TIMEOUT` | `10` | Seconds per request to Graph. |
 | `GRAPH_LOOKUP_MAX_RETRIES` | `2` | Retries on timeouts, 429 and 5xx, with `Retry-After` honoured (up to `GRAPH_LOOKUP_MAX_RETRY_WAIT`, 30 s). |
 | `GRAPH_LOOKUP_MAX_CONCURRENCY` | `8` | Simultaneous requests to Graph. |
@@ -92,13 +95,14 @@ Four counters, defined once with OpenTelemetry and exposed two ways:
 | `graph_lookup_lookups_total` | `kind` (`life_number`, `username`, `email`), `result` (`found`, `not_found`, `failed`) |
 | `graph_lookup_graph_requests_total` | `outcome` (`ok`, `unauthorized`, `throttled`, `error`, `unreachable`) |
 | `graph_lookup_failures_total` | `reason` |
-| `graph_lookup_selections_total` | `kind`, `matched` and `usable` (`0`, `1`, `2`, `3+`), `choice` (`none`, `cloud_only`, `single`, `preferred_ou`, `ambiguous`) |
+| `graph_lookup_selections_total` | `kind`, `matched` and `usable` (`0`, `1`, `2`, `3+`), `choice` (`none`, `cloud_only`, `account_type`, `ambiguous`, `no_personal_account`) |
 
 - `graph_lookup_selections_total` counts each Graph query by how many accounts matched
   (`matched`), how many of those had an on-premises username (`usable`) and how one was chosen
-  (`choice`): `none` (no account), `cloud_only` (accounts, none with a username), `single`,
-  `preferred_ou` (several, one under the preferred OU) or `ambiguous` (several that cannot be
-  told apart). It shows how often an identifier has more than one account and how the service
+  (`choice`): `none` (no account), `cloud_only` (accounts, none with a username),
+  `account_type` (one personal account, `employeeType` `1`), `ambiguous` (several personal
+  accounts) or `no_personal_account` (accounts with a username, none personal). The last two
+  are failures. It shows how often an identifier has more than one account and how the service
   resolved it. `matched` and `usable` count what Graph returned; in the e-mail fallback, accounts
   that have a `mail` are counted there but cannot be chosen, so `choice` is `none` although
   `matched` is above 0. An e-mail lookup that falls back to the second query is counted twice.

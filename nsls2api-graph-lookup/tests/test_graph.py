@@ -5,12 +5,10 @@ from nsls2api_graph_lookup.graph import (
     MAX_PAGES,
     LookupFailed,
     choose_account,
-    is_under,
     odata_string,
     select_account,
-    split_dn,
 )
-from tests.conftest import OU, account, users
+from tests.conftest import account, users
 
 
 async def test_finds_a_user_by_life_number(make_graph):
@@ -45,9 +43,23 @@ async def test_a_cloud_only_account_is_not_found(make_graph):
     assert await client.by_life_number("12345") is None
 
 
-async def test_prefers_the_account_under_the_preferred_ou(make_graph):
-    other = account(sam="jdoe-svc", dn="CN=Jane Doe,OU=Service,DC=bnl,DC=gov")
-    client, _, _ = make_graph(users(other, account()))
+async def test_the_personal_account_is_chosen_among_several(make_graph):
+    admin = account(sam="jdoe-admin", employeeType="5")
+    service = account(sam="jdoe-svc", employeeType="2")
+    client, _, _ = make_graph(users(admin, service, account()))
+    assert (await client.by_life_number("12345")).username == "jdoe"
+
+
+async def test_a_person_with_test_accounts_resolves_to_the_personal_account(make_graph):
+    tests = [account(sam=f"tester{n}", employeeType="2") for n in range(1, 7)]
+    client, _, _ = make_graph(users(*tests, account()))
+    assert (await client.by_life_number("12345")).username == "jdoe"
+
+
+async def test_the_personal_account_counts_wherever_it_is(make_graph):
+    elsewhere = account(sam="jdoe", dn="CN=Jane Doe,OU=Elsewhere,DC=bnl,DC=gov")
+    admin = account(sam="jdoe-admin", employeeType="5")
+    client, _, _ = make_graph(users(admin, elsewhere))
     assert (await client.by_life_number("12345")).username == "jdoe"
 
 
@@ -60,13 +72,44 @@ async def test_accounts_that_cannot_be_told_apart_are_a_failure(make_graph):
     assert caught.value.reason == "ambiguous"
 
 
-def test_ou_match_is_a_whole_rdn():
-    near = account(sam="a", dn="CN=X,OU=CAM - Users Extra,DC=bnl,DC=gov")
-    exact = account(sam="b", dn=f"CN=X,{OU}")
-    assert (
-        select_account([near, exact], "OU=CAM - Users")["onPremisesSamAccountName"]
-        == "b"
-    )
+@pytest.mark.parametrize(
+    "accounts",
+    [
+        pytest.param(lambda: [account(employeeType="2")], id="a-service-account-alone"),
+        pytest.param(
+            lambda: [
+                account(sam="a", employeeType="5"),
+                account(sam="b", employeeType="2"),
+            ],
+            id="admin-and-service",
+        ),
+        pytest.param(lambda: [account(employeeType=None)], id="no-type-in-entra"),
+        pytest.param(lambda: [account(employeeType=" ")], id="blank"),
+        pytest.param(lambda: [account(employeeType=1)], id="not-text"),
+        pytest.param(lambda: [account(employeeType="11")], id="not-exactly-1"),
+    ],
+)
+async def test_accounts_with_a_username_but_no_personal_account_are_a_failure_not_a_404(
+    make_graph, accounts
+):
+    client, _, _ = make_graph(users(*accounts()))
+    with pytest.raises(LookupFailed) as caught:
+        await client.by_life_number("12345")
+    assert caught.value.reason == "no_personal_account"
+
+
+async def test_the_request_selects_the_account_type(make_graph):
+    client, fake, _ = make_graph(users(account()))
+    await client.by_life_number("12345")
+    assert "employeeType" in fake.requests[0].url.params["$select"]
+
+
+def test_select_account_returns_the_personal_account_and_fails_otherwise():
+    personal = account(sam="a")
+    assert select_account([account(sam="b", employeeType="2"), personal]) is personal
+    with pytest.raises(LookupFailed) as caught:
+        select_account([account(employeeType="2")])
+    assert caught.value.reason == "no_personal_account"
 
 
 async def test_finds_a_user_by_username(make_graph):
@@ -303,46 +346,6 @@ async def test_one_unusable_account_among_good_ones_fails_the_lookup(make_graph)
     assert caught.value.reason == "bad_response"
 
 
-@pytest.mark.parametrize(
-    "dn",
-    [
-        "CN=Jane\\,OU=CAM - Users,OU=Service,DC=bnl,DC=gov",
-        "CN=Jane\\2COU=CAM - Users,OU=Service,DC=bnl,DC=gov",
-        "CN=Jane\\2cOU=CAM - Users,OU=Service,DC=bnl,DC=gov",
-    ],
-)
-def test_an_escaped_comma_does_not_put_an_account_under_the_preferred_ou(dn):
-    assert is_under(split_dn(dn), split_dn("OU=CAM - Users")) is False
-    first = account(sam="a", dn=dn)
-    second = account(sam="b", dn="CN=Jane,OU=Service,DC=bnl,DC=gov")
-    with pytest.raises(LookupFailed) as caught:
-        select_account([first, second], "OU=CAM - Users")
-    assert caught.value.reason == "ambiguous"
-
-
-def test_an_escaped_comma_in_a_name_does_not_hide_the_real_ou():
-    real = account(sam="a", dn=f"CN=Doe\\, Jane,{OU}")
-    other = account(sam="b", dn="CN=Jane,OU=Service,DC=bnl,DC=gov")
-    assert select_account([other, real], "OU=CAM - Users") is real
-
-
-def test_split_dn_resolves_escapes_and_ignores_case_and_spaces():
-    assert split_dn("CN=Doe\\, Jane , OU=CAM - Users,DC=bnl") == [
-        "cn=doe, jane",
-        "ou=cam - users",
-        "dc=bnl",
-    ]
-    assert split_dn("") == []
-    assert split_dn("CN=a\\") == ["cn=a\\"]  # a lone trailing backslash is kept
-
-
-def test_a_preferred_ou_of_several_components_must_match_next_to_each_other():
-    dn = split_dn("CN=x,OU=CAM - Users,OU=Accounts,DC=bnl")
-    assert is_under(dn, split_dn("OU=CAM - Users,OU=Accounts")) is True
-    assert is_under(dn, split_dn("OU=CAM - Users,DC=bnl")) is False
-    assert is_under(dn, []) is False
-
-
 async def test_a_rejected_token_is_replaced_even_with_retries_disabled(make_graph):
     client, fake, tokens = make_graph(
         httpx2.Response(401), users(account()), max_retries=0
@@ -388,29 +391,30 @@ def cloud(**extra):
         ([], "none", 0, 0),
         ([cloud()], "cloud_only", 1, 0),
         ([cloud(), cloud()], "cloud_only", 2, 0),
-        ([account()], "single", 1, 1),
-        ([account(), cloud()], "single", 2, 1),
-        (
-            [account(sam="a"), account(sam="b", dn="CN=x,OU=Service,DC=bnl,DC=gov")],
-            "preferred_ou",
-            2,
-            2,
-        ),
+        ([account()], "account_type", 1, 1),
+        ([account(), cloud()], "account_type", 2, 1),
+        ([account(sam="a", employeeType="2"), account(sam="b")], "account_type", 2, 2),
         (
             [
-                account(sam="a", dn="CN=x,OU=Service,DC=bnl,DC=gov"),
-                account(sam="b", dn="CN=y,OU=Other,DC=bnl,DC=gov"),
+                account(sam="a", employeeType="5"),
+                account(sam="b", employeeType="2"),
+                account(sam="c"),
+                cloud(),
             ],
-            "ambiguous",
-            2,
-            2,
+            "account_type",
+            4,
+            3,
         ),
+        ([account(sam="a"), account(sam="b")], "ambiguous", 2, 2),
+        ([account(employeeType="2")], "no_personal_account", 1, 1),
+        ([account(employeeType=None), cloud()], "no_personal_account", 2, 1),
     ],
 )
 def test_choose_account_says_how_the_matches_were_resolved(users, how, matched, usable):
-    choice = choose_account(users, "OU=CAM - Users")
+    choice = choose_account(users)
     assert (choice.how, choice.matched, choice.usable) == (how, matched, usable)
-    assert (choice.account is None) == (how in {"none", "cloud_only", "ambiguous"})
+    failed = {"none", "cloud_only", "ambiguous", "no_personal_account"}
+    assert (choice.account is None) == (how in failed)
 
 
 def selections(client) -> list[str]:
@@ -435,7 +439,7 @@ async def test_each_query_counts_how_many_accounts_matched_and_how_one_was_chose
     client, _, _ = make_graph(
         users(account()),
         users(cloud(), account()),
-        users(account(sam="a"), account(sam="b", dn="CN=x,OU=Service,DC=bnl,DC=gov")),
+        users(account(sam="a", employeeType="2"), account(sam="b")),
         users(),
     )
     await client.by_life_number("1")
@@ -444,12 +448,23 @@ async def test_each_query_counts_how_many_accounts_matched_and_how_one_was_chose
     await client.by_life_number("4")
     assert sorted(selections(client)) == sorted(
         [
-            counted("life_number", "1", "1", "single"),
-            counted("life_number", "2", "1", "single"),
-            counted("username", "2", "2", "preferred_ou"),
+            counted("life_number", "1", "1", "account_type"),
+            counted("life_number", "2", "1", "account_type"),
+            counted("username", "2", "2", "account_type"),
             counted("life_number", "0", "0", "none"),
         ]
     )
+
+
+async def test_a_lookup_without_a_personal_account_is_counted_before_it_fails(
+    make_graph,
+):
+    client, _, _ = make_graph(users(account(employeeType="2")))
+    with pytest.raises(LookupFailed):
+        await client.by_life_number("12345")
+    assert selections(client) == [
+        counted("life_number", "1", "1", "no_personal_account")
+    ]
 
 
 async def test_an_ambiguous_lookup_is_counted_before_it_fails(make_graph):
@@ -471,7 +486,7 @@ async def test_an_email_lookup_that_falls_back_counts_both_queries(make_graph):
     client, _, _ = make_graph(users(), users(account(mail=None)))
     assert (await client.by_email("a@b.example")).username == "jdoe"
     assert sorted(selections(client)) == sorted(
-        [counted("email", "0", "0", "none"), counted("email", "1", "1", "single")]
+        [counted("email", "0", "0", "none"), counted("email", "1", "1", "account_type")]
     )
 
 
@@ -482,15 +497,11 @@ async def test_the_counters_hold_no_identifier(make_graph):
 
 
 def test_eligible_accounts_are_chosen_from_but_all_of_them_are_counted():
-    returned = [
-        account(sam="a"),
-        account(sam="b", dn="CN=x,OU=Service,DC=bnl,DC=gov"),
-        cloud(),
-    ]
+    returned = [account(sam="a"), account(sam="b"), cloud()]
     eligible = [returned[1]]
-    choice = choose_account(returned, "OU=CAM - Users", eligible)
-    assert (choice.how, choice.matched, choice.usable) == ("single", 3, 2)
+    choice = choose_account(returned, eligible)
+    assert (choice.how, choice.matched, choice.usable) == ("account_type", 3, 2)
     assert choice.account is returned[1]
-    none = choose_account(returned, "OU=CAM - Users", [])
+    none = choose_account(returned, [])
     assert (none.how, none.matched, none.usable) == ("none", 3, 2)
     assert none.account is None
