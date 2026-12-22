@@ -32,6 +32,18 @@ class SlackChannelRegistration(SlackChannel):
         return value
 
 
+class StoredSlackChannel(pydantic.BaseModel):
+    """A proposal's Slack channel as the API stores it, with nothing from Slack.
+
+    The field names are the ones the BMM bot reads: do not rename them.
+    `is_private` is not stored: every proposal channel is created private.
+    """
+
+    conversation_id: str
+    name: str
+    is_private: bool = True
+
+
 class UsernamesList(pydantic.BaseModel):
     usernames: list[str]
     groupname: str
