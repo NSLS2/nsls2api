@@ -17,6 +17,7 @@ from nsls2api.api.models.proposal_model import (
     RecentProposalsList,
     SingleProposal,
     SlackChannelRegistration,
+    StoredSlackChannel,
     UsernamesList,
 )
 from nsls2api.infrastructure.logging import logger
@@ -28,13 +29,11 @@ from nsls2api.infrastructure.security import (
 from nsls2api.models.slack_models import (
     ProposalSlackChannel,
     SlackChannel,
-    SlackConversation,
 )
 from nsls2api.services import (
     proposal_service,
     slack_service,
 )
-from nsls2api.services.slack_service import get_conversation_details
 
 router = fastapi.APIRouter(dependencies=[Depends(get_current_user)])
 
@@ -371,35 +370,31 @@ async def register_slack_channels_for_proposal(
         raise HTTPException(status_code=422, detail=str(error)) from error
 
 
-@router.get("/proposal/{proposal_id}/slack-channels")
+@router.get(
+    "/proposal/{proposal_id}/slack-channels",
+    response_model=list[StoredSlackChannel],
+)
 async def get_slack_channels_for_proposal(
     proposal_id: str,
-) -> list[SlackConversation]:
+) -> list[StoredSlackChannel]:
+    """Return the Slack channels stored for a proposal; never call Slack.
+
+    A proposal with no channels gives an empty list. `is_private` is always
+    true: every proposal channel is created private.
+    """
     try:
         channels = await proposal_service.slack_channels_for_proposal(proposal_id)
-        if channels is None:
-            raise HTTPException(
-                status_code=fastapi.status.HTTP_404_NOT_FOUND,
-                detail=f"Slack channels not found for proposal {proposal_id}",
-            )
-    except LookupError as e:
+    except LookupError as error:
         raise HTTPException(
-            status_code=fastapi.status.HTTP_404_NOT_FOUND, detail=e.args[0]
-        )
-    except Exception as e:
-        raise HTTPException(
-            status_code=fastapi.status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"An error occurred: {e}",
-        )
+            status_code=fastapi.status.HTTP_404_NOT_FOUND, detail=str(error)
+        ) from error
 
-    logger.info(f"Slack conversations for proposal {channels}")
-
-    conversations = [
-        get_conversation_details(channel.channel_id) for channel in channels
+    return [
+        StoredSlackChannel(
+            conversation_id=channel.channel_id, name=channel.channel_name
+        )
+        for channel in channels or []
     ]
-
-    logger.info(conversations)
-    return conversations
 
 
 @router.post(
